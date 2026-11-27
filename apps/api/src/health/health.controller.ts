@@ -1,4 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Public } from '../common/decorators/public.decorator.js';
 
 export interface HealthResponse {
   status: 'ok';
@@ -7,10 +9,13 @@ export interface HealthResponse {
   uptimeSeconds: number;
 }
 
-/** Liveness simples da API (sem checagem de dependências por enquanto). */
+/** Liveness simples da API. */
+@ApiTags('Health')
+@Public()
 @Controller('health')
 export class HealthController {
   @Get()
+  @ApiOperation({ summary: 'Verifica disponibilidade da API' })
   check(): HealthResponse {
     return {
       status: 'ok',
