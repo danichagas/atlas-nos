@@ -1,0 +1,117 @@
+# Infraestrutura local do Atlas NOS.
+# Uso: `npm run docker:up` (ou `docker compose up -d`) a partir da raiz do monorepo.
+# Todas as variáveis possuem valores padrão; sobrescreva-as criando um `.env` na raiz
+# a partir do `.env.example`.
+
+name: atlas-nos
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 + PostGIS 3.4
+  # A imagem habilita automaticamente as extensões PostGIS no banco POSTGRES_DB.
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: atlas-nos-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-atlas}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-atlas}
+      POSTGRES_DB: ${POSTGRES_DB:-atlasnos}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # `-h localhost` força TCP: evita falso positivo durante o init (que escuta só via socket).
+      test: ['CMD-SHELL', 'pg_isready -h localhost -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # RabbitMQ 3 + plugin de gerenciamento (painel web em :15672)
+  # ---------------------------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: atlas-nos-rabbitmq
+    # Hostname fixo: o RabbitMQ nomeia o diretório de dados pelo nome do nó,
+    # então isso é necessário para que o volume persista entre recriações.
+    hostname: atlas-nos-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-atlas}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-atlas}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    ports:
+      - '${RABBITMQ_AMQP_PORT:-5672}:5672'
+      - '${RABBITMQ_MANAGEMENT_PORT:-15672}:15672'
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # MinIO (armazenamento compatível com S3)
+  # API S3 em :9000 e Console Web em :9001
+  # ---------------------------------------------------------------------------
+  minio:
+    # As imagens oficiais minio/minio e minio/mc foram removidas do Docker Hub
+    # (fim da edição comunitária). pgsty/* é o fork comunitário mantido, 100%
+    # compatível (mesmas variáveis, portas e comandos `mc`).
+    image: pgsty/minio:latest
+    container_name: atlas-nos-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-atlasminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-atlasminio123}
+      # CORS da API S3 (nível de servidor) liberado apenas para o front-end.
+      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+    ports:
+      - '${MINIO_API_PORT:-9000}:9000'
+      - '${MINIO_CONSOLE_PORT:-9001}:9001'
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ['CMD', 'mc', 'ready', 'local']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Job one-shot: cria o bucket, a política pública de /thumbnails/* e o CORS.
+  # Ele termina com "Exited (0)" após configurar o MinIO — isso é esperado.
+  # É idempotente: pode rodar a cada `docker compose up` sem efeitos colaterais.
+  # ---------------------------------------------------------------------------
+  minio-init:
+    image: pgsty/mc:latest
+    container_name: atlas-nos-minio-init
+    restart: 'no'
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-atlasminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-atlasminio123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-atlas-media}
+      MINIO_PUBLIC_PREFIX: ${MINIO_PUBLIC_PREFIX:-thumbnails}
+      MINIO_CORS_ALLOWED_ORIGIN: ${MINIO_CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+    volumes:
+      - ./infra/minio/init.sh:/scripts/init.sh:ro
+    entrypoint: ['/bin/sh', '/scripts/init.sh']
+
+volumes:
+  postgres_data:
+    name: atlas-nos-postgres-data
+  rabbitmq_data:
+    name: atlas-nos-rabbitmq-data
+  minio_data:
+    name: atlas-nos-minio-data

@@ -1,0 +1,29 @@
+import { validateEnv } from './env.validation.js';
+
+const validEnv = {
+  DATABASE_URL: 'postgresql://atlas:atlas@localhost:5432/atlasnos',
+  RABBITMQ_URL: 'amqp://atlas:atlas@localhost:5672',
+  S3_ENDPOINT: 'http://localhost:9000',
+  S3_ACCESS_KEY: 'atlasminio',
+  S3_SECRET_KEY: 'atlasminio123',
+  S3_BUCKET: 'atlas-media',
+  S3_PUBLIC_URL: 'http://localhost:9000/atlas-media',
+};
+
+describe('validateEnv', () => {
+  it('aplica valores padrão e converte tipos', () => {
+    const env = validateEnv({ ...validEnv, CORS_ORIGINS: 'http://a.com, http://b.com' });
+    expect(env.PORT).toBe(3000);
+    expect(env.NODE_ENV).toBe('development');
+    expect(env.S3_FORCE_PATH_STYLE).toBe(true);
+    expect(env.CORS_ORIGINS).toEqual(['http://a.com', 'http://b.com']);
+  });
+
+  it('falha com mensagem clara quando faltam variáveis', () => {
+    expect(() => validateEnv({})).toThrow(/DATABASE_URL é obrigatória/);
+  });
+
+  it('rejeita URLs com protocolo incorreto', () => {
+    expect(() => validateEnv({ ...validEnv, RABBITMQ_URL: 'http://localhost' })).toThrow(/RABBITMQ_URL/);
+  });
+});
