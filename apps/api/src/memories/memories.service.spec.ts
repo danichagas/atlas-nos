@@ -1,0 +1,251 @@
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { MediaStatus, MemoryType } from '../generated/prisma/enums.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
+import type { QueueService } from '../queue/queue.service.js';
+import type { StorageService } from '../storage/storage.service.js';
+import { MemoriesService } from './memories.service.js';
+
+describe('MemoriesService', () => {
+  const coupleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const otherCoupleId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const user = {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Daniel',
+    email: 'daniel@example.com',
+    avatarUrl: null,
+    coupleId,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  };
+
+  function makeStorageMock(): StorageService {
+    return {
+      parseAndAssertCoupleOriginalKey: vi.fn(),
+      createPresignedDownloadUrl: vi.fn().mockResolvedValue('https://signed.local/original.jpg'),
+      getPublicThumbnailUrl: vi.fn((key: string) => `http://localhost:9000/atlas-media/${key}`),
+    } as unknown as StorageService;
+  }
+
+  it('GET /memories omite content e media para cápsulas trancadas sem consultar mídias delas', async () => {
+    const lockedId = '22222222-2222-4222-8222-222222222222';
+    const memoryId = '33333333-3333-4333-8333-333333333333';
+
+    const findManyMedia = vi.fn().mockResolvedValue([
+      {
+        id: '44444444-4444-4444-8444-444444444444',
+        memoryId,
+        originalKey: `originals/${coupleId}/55555555-5555-4555-8555-555555555555.jpg`,
+        thumbnailKey: `thumbnails/${coupleId}/66666666-6666-4666-8666-666666666666.webp`,
+        mimeType: 'image/jpeg',
+        status: MediaStatus.PROCESSED,
+        createdAt: new Date('2026-06-12T00:00:00.000Z'),
+      },
+    ]);
+
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: lockedId,
+          coupleId,
+          authorId: user.id,
+          title: 'Cápsula Trancada',
+          content: '',
+          type: MemoryType.CAPSULE,
+          lat: -23.55,
+          lng: -46.63,
+          placeName: 'Segredo',
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: new Date('2028-01-01T00:00:00.000Z'),
+          unlockRadiusMeters: 150,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+        },
+        {
+          id: memoryId,
+          coupleId,
+          authorId: user.id,
+          title: 'Memória Aberta',
+          content: 'Texto visível',
+          type: MemoryType.MEMORY,
+          lat: -23.56,
+          lng: -46.64,
+          placeName: 'Praia',
+          memoryDate: new Date('2026-06-10T00:00:00.000Z'),
+          unlockAt: null,
+          unlockRadiusMeters: null,
+          isUnlocked: true,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-10T00:00:00.000Z'),
+        },
+      ]),
+      media: { findMany: findManyMedia },
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, makeStorageMock(), {
+      publishMediaProcessJob: vi.fn(),
+    } as unknown as QueueService);
+    const items = await service.findAllForCouple(user);
+
+    expect(findManyMedia).toHaveBeenCalledWith({
+      where: { memoryId: { in: [memoryId] } },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    expect(items[0]).toEqual({
+      id: lockedId,
+      type: MemoryType.CAPSULE,
+      title: 'Cápsula Trancada',
+      content: null,
+      lat: -23.55,
+      lng: -46.63,
+      unlockAt: new Date('2028-01-01T00:00:00.000Z'),
+      unlockRadiusMeters: 150,
+      isUnlocked: false,
+      media: [],
+    });
+
+    expect(items[1]?.content).toBe('Texto visível');
+    expect(items[1]?.media).toHaveLength(1);
+  });
+
+  it('exige ao menos unlockAt ou unlockRadiusMeters ao criar CAPSULE', async () => {
+    const service = new MemoriesService({} as PrismaService, makeStorageMock(), {
+      publishMediaProcessJob: vi.fn(),
+    } as unknown as QueueService);
+
+    await expect(
+      service.create(user, {
+        title: 'Sem regra',
+        content: 'Texto',
+        type: MemoryType.CAPSULE,
+        lat: -23.55,
+        lng: -46.63,
+        memoryDate: '2026-06-12T00:00:00.000Z',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('attemptUnlock retorna 403 Forbidden com distância restante quando fora do raio PostGIS', async () => {
+    const capsuleId = '77777777-7777-4777-8777-777777777777';
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: capsuleId,
+          coupleId,
+          authorId: user.id,
+          title: 'Cápsula do Parque',
+          content: 'Segredo escondido',
+          type: MemoryType.CAPSULE,
+          lat: -23.5874,
+          lng: -46.6576,
+          placeName: 'Ibirapuera',
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: null,
+          unlockRadiusMeters: 150,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          distanceMeters: 490,
+          withinRadius: false,
+        },
+      ]),
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, makeStorageMock(), {} as QueueService);
+
+    try {
+      await service.attemptUnlock(user, capsuleId, { currentLat: -23.59, currentLng: -46.66 });
+      expect.unreachable('Deveria lançar ForbiddenException');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ForbiddenException);
+      const response = (error as ForbiddenException).getResponse() as { message: string; remainingMeters: number };
+      expect(response.message).toBe('Faltam 340 metros para chegar ao local');
+      expect(response.remainingMeters).toBe(340);
+    }
+  });
+
+  it('attemptUnlock bloqueia acesso a cápsula de outro casal (isolamento multi-tenant)', async () => {
+    const capsuleId = '77777777-7777-4777-8777-777777777777';
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: capsuleId,
+          coupleId: otherCoupleId,
+          authorId: '99999999-9999-4999-8999-999999999999',
+          title: 'Outro Casal',
+          content: 'Privado',
+          type: MemoryType.CAPSULE,
+          lat: -23.5874,
+          lng: -46.6576,
+          placeName: null,
+          memoryDate: new Date(),
+          unlockAt: null,
+          unlockRadiusMeters: 150,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date(),
+          distanceMeters: 0,
+          withinRadius: true,
+        },
+      ]),
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, makeStorageMock(), {} as QueueService);
+    await expect(
+      service.attemptUnlock(user, capsuleId, { currentLat: -23.5874, currentLng: -46.6576 }),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('attemptUnlock atualiza isUnlocked = true e retorna conteúdo + fotos quando condições são satisfeitas', async () => {
+    const capsuleId = '77777777-7777-4777-8777-777777777777';
+    const executeRaw = vi.fn().mockResolvedValue(1);
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: capsuleId,
+          coupleId,
+          authorId: user.id,
+          title: 'Cápsula do Parque',
+          content: 'Surpresa desbloqueada!',
+          type: MemoryType.CAPSULE,
+          lat: -23.5874,
+          lng: -46.6576,
+          placeName: 'Ibirapuera',
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: new Date('2020-01-01T00:00:00.000Z'),
+          unlockRadiusMeters: 150,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          distanceMeters: 35,
+          withinRadius: true,
+        },
+      ]),
+      $executeRaw: executeRaw,
+      media: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: '88888888-8888-4888-8888-888888888888',
+            memoryId: capsuleId,
+            originalKey: `originals/${coupleId}/99999999-9999-4999-8999-999999999999.webp`,
+            thumbnailKey: `thumbnails/${coupleId}/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.webp`,
+            mimeType: 'image/webp',
+            status: MediaStatus.PROCESSED,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+      },
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, makeStorageMock(), {} as QueueService);
+    const unlocked = await service.attemptUnlock(user, capsuleId, {
+      currentLat: -23.5875,
+      currentLng: -46.6577,
+    });
+
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    expect(unlocked.isUnlocked).toBe(true);
+    expect(unlocked.content).toBe('Surpresa desbloqueada!');
+    expect(unlocked.media).toHaveLength(1);
+  });
+});
