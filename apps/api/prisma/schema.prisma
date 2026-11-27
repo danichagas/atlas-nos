@@ -1,0 +1,87 @@
+generator client {
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  extensions = [postgis]
+}
+
+enum MemoryType {
+  MEMORY
+  CAPSULE
+}
+
+enum MediaStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+model Couple {
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String
+  anniversaryDate DateTime?
+  inviteCode      String    @unique @db.VarChar(6)
+  createdAt       DateTime  @default(now())
+
+  users    User[]
+  memories Memory[]
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  email        String   @unique
+  passwordHash String
+  avatarUrl    String?
+  coupleId     String?  @db.Uuid
+  createdAt    DateTime @default(now())
+
+  couple   Couple?  @relation(fields: [coupleId], references: [id], onDelete: SetNull)
+  memories Memory[]
+
+  @@index([coupleId])
+}
+
+model Memory {
+  id                 String                                @id @default(uuid()) @db.Uuid
+  coupleId           String                                @db.Uuid
+  authorId           String                                @db.Uuid
+  title              String
+  content            String                                @db.Text
+  type               MemoryType                            @default(MEMORY)
+  location           Unsupported("geography(Point, 4326)")
+  placeName          String?
+  memoryDate         DateTime
+  unlockAt           DateTime?
+  unlockRadiusMeters Int?
+  /// Default `true` para MEMORY e `false` para CAPSULE.
+  isUnlocked         Boolean                               @default(true)
+  unlockedAt         DateTime?
+  createdAt          DateTime                              @default(now())
+
+  couple Couple  @relation(fields: [coupleId], references: [id], onDelete: Cascade)
+  author User    @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  media  Media[]
+
+  @@index([coupleId])
+  @@index([authorId])
+  @@index([location], type: Gist)
+}
+
+model Media {
+  id           String      @id @default(uuid()) @db.Uuid
+  memoryId     String      @db.Uuid
+  originalKey  String
+  thumbnailKey String?
+  mimeType     String
+  status       MediaStatus @default(PENDING)
+  createdAt    DateTime    @default(now())
+
+  memory Memory @relation(fields: [memoryId], references: [id], onDelete: Cascade)
+
+  @@index([memoryId])
+}

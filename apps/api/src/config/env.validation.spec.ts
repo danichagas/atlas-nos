@@ -15,8 +15,14 @@ describe('validateEnv', () => {
     const env = validateEnv({ ...validEnv, CORS_ORIGINS: 'http://a.com, http://b.com' });
     expect(env.PORT).toBe(3000);
     expect(env.NODE_ENV).toBe('development');
+    expect(env.JWT_EXPIRES_IN).toBe('7d');
+    expect(env.JWT_SECRET.length).toBeGreaterThanOrEqual(16);
     expect(env.S3_FORCE_PATH_STYLE).toBe(true);
     expect(env.CORS_ORIGINS).toEqual(['http://a.com', 'http://b.com']);
+  });
+
+  it('exige JWT_SECRET forte em produção', () => {
+    expect(() => validateEnv({ ...validEnv, NODE_ENV: 'production' })).toThrow(/JWT_SECRET é obrigatória/);
   });
 
   it('falha com mensagem clara quando faltam variáveis', () => {

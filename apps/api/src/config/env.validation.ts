@@ -9,11 +9,17 @@
 const NODE_ENVS = ['development', 'test', 'production'] as const;
 export type NodeEnv = (typeof NODE_ENVS)[number];
 
+const DEV_JWT_FALLBACK = 'dev-placeholder-jwt-secret-min-32-chars';
+const DURATION_PATTERN = /^\d+(s|m|h|d)?$/;
+
 export interface EnvironmentVariables {
   NODE_ENV: NodeEnv;
   PORT: number;
   API_PREFIX: string;
   CORS_ORIGINS: string[];
+
+  JWT_SECRET: string;
+  JWT_EXPIRES_IN: string;
 
   DATABASE_URL: string;
   RABBITMQ_URL: string;
@@ -92,16 +98,42 @@ class EnvReader {
       .map((item) => item.trim())
       .filter(Boolean);
   }
+
+  jwtSecret(nodeEnv: NodeEnv): string {
+    const fallback = nodeEnv === 'production' ? undefined : DEV_JWT_FALLBACK;
+    const secret = this.read('JWT_SECRET', fallback);
+    if (secret === undefined) return '';
+    const minLength = nodeEnv === 'production' ? 32 : 16;
+    if (secret.length < minLength) {
+      this.errors.push(`JWT_SECRET deve ter pelo menos ${minLength} caracteres`);
+    }
+    if (nodeEnv === 'production' && secret === DEV_JWT_FALLBACK) {
+      this.errors.push('JWT_SECRET de desenvolvimento não pode ser usado em produção');
+    }
+    return secret;
+  }
+
+  duration(key: string, fallback: string): string {
+    const value = this.read(key, fallback) ?? fallback;
+    if (!DURATION_PATTERN.test(value)) {
+      this.errors.push(`${key} deve seguir o formato de duração (ex.: 15m, 1h, 7d ou segundos)`);
+    }
+    return value;
+  }
 }
 
 export function validateEnv(raw: RawEnv): EnvironmentVariables {
   const env = new EnvReader(raw);
+  const nodeEnv = env.oneOf('NODE_ENV', NODE_ENVS, 'development');
 
   const config: EnvironmentVariables = {
-    NODE_ENV: env.oneOf('NODE_ENV', NODE_ENVS, 'development'),
+    NODE_ENV: nodeEnv,
     PORT: env.port('PORT', '3000'),
     API_PREFIX: env.string('API_PREFIX', 'api'),
     CORS_ORIGINS: env.list('CORS_ORIGINS', 'http://localhost:5173'),
+
+    JWT_SECRET: env.jwtSecret(nodeEnv),
+    JWT_EXPIRES_IN: env.duration('JWT_EXPIRES_IN', '7d'),
 
     DATABASE_URL: env.url('DATABASE_URL', ['postgres:', 'postgresql:']),
     RABBITMQ_URL: env.url('RABBITMQ_URL', ['amqp:', 'amqps:']),
