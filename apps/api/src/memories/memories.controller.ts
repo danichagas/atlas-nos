@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -63,5 +64,17 @@ export class MemoriesController {
     @Body() dto: AttemptUnlockDto,
   ): Promise<MemoryItemResponseDto | LockedCapsuleResponse> {
     return this.memoriesService.attemptUnlock(user, id, dto);
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'Exclui uma memória ou cápsula do tempo do casal e remove suas mídias do MinIO',
+  })
+  @ApiNoContentResponse({ description: 'Memória ou cápsula excluída com sucesso' })
+  @ApiForbiddenResponse({ description: 'Recurso pertence a outro casal' })
+  @ApiNotFoundResponse({ description: 'Memória ou cápsula não encontrada' })
+  remove(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string): Promise<void> {
+    return this.memoriesService.remove(user, id);
   }
 }

@@ -1,10 +1,11 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   BadRequestException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -20,6 +21,9 @@ import {
 const ORIGINAL_KEY_PATTERN =
   /^originals\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(jpg|jpeg|png|webp)$/i;
 
+const AVATAR_ORIGINAL_KEY_PATTERN =
+  /^originals\/avatars\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(jpg|jpeg|png|webp)$/i;
+
 export function resolveSafeExtension(filename: string, mimeType: AllowedMediaMimeType): string {
   switch (mimeType) {
     case 'image/jpeg':
@@ -33,6 +37,7 @@ export function resolveSafeExtension(filename: string, mimeType: AllowedMediaMim
 
 @Injectable()
 export class StorageService implements OnModuleDestroy {
+  private readonly logger = new Logger(StorageService.name);
   private readonly s3: S3Client;
   private readonly bucket: string;
   private readonly publicPrefix: string;
@@ -81,6 +86,27 @@ export class StorageService implements OnModuleDestroy {
     };
   }
 
+  async createAvatarPresignedUploadUrl(userId: string, dto: CreatePresignedUrlDto): Promise<PresignedUrlResponseDto> {
+    const ext = resolveSafeExtension(dto.filename, dto.mimeType);
+    const fileKey = `originals/avatars/${userId}/${randomUUID()}.${ext}`;
+
+    const command = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: fileKey,
+      ContentType: dto.mimeType,
+    });
+
+    const uploadUrl = await getSignedUrl(this.s3, command, {
+      expiresIn: PRESIGNED_PUT_TTL_SECONDS,
+    });
+
+    return {
+      uploadUrl,
+      fileKey,
+      expiresIn: PRESIGNED_PUT_TTL_SECONDS,
+    };
+  }
+
   /**
    * Gera uma Presigned GET URL temporária para leitura segura de mídias originais privadas.
    */
@@ -101,6 +127,18 @@ export class StorageService implements OnModuleDestroy {
     return `${this.publicPrefix}/${coupleId}/${fileUuid}.webp`;
   }
 
+  buildAvatarThumbnailKey(userId: string, fileUuid = randomUUID()): string {
+    return `${this.publicPrefix}/avatars/${userId}/${fileUuid}.webp`;
+  }
+
+  extractManagedPublicKey(publicUrl: string | null | undefined): string | null {
+    if (!publicUrl) return null;
+    const prefix = `${this.publicBaseUrl}/`;
+    if (!publicUrl.startsWith(prefix)) return null;
+    const key = publicUrl.slice(prefix.length).trim();
+    return key || null;
+  }
+
   /**
    * Valida formato da chave `originals/{coupleId}/{uuid}.{ext}` e garante isolamento multi-tenant.
    */
@@ -119,6 +157,23 @@ export class StorageService implements OnModuleDestroy {
     }
 
     return { coupleId: keyCoupleId, fileUuid };
+  }
+
+  parseAndAssertUserAvatarKey(userId: string, fileKey: string): { userId: string; fileUuid: string } {
+    const match = AVATAR_ORIGINAL_KEY_PATTERN.exec(fileKey.trim());
+    if (!match) {
+      throw new BadRequestException(
+        'fileKey de avatar inválido: deve seguir originals/avatars/{userId}/{uuid}.{jpg|jpeg|png|webp}',
+      );
+    }
+
+    const keyUserId = match[1]!;
+    const fileUuid = match[2]!;
+    if (keyUserId.toLowerCase() !== userId.toLowerCase()) {
+      throw new ForbiddenException('Acesso negado: o arquivo de avatar pertence a outro usuário');
+    }
+
+    return { userId: keyUserId, fileUuid };
   }
 
   extractCoupleFromOriginalKey(originalKey: string): { coupleId: string; fileUuid: string } {
@@ -154,5 +209,18 @@ export class StorageService implements OnModuleDestroy {
         ContentType: contentType,
       }),
     );
+  }
+
+  async deleteObjectQuietly(fileKey: string): Promise<void> {
+    try {
+      await this.s3.send(
+        new DeleteObjectCommand({
+          Bucket: this.bucket,
+          Key: fileKey,
+        }),
+      );
+    } catch (error) {
+      this.logger.warn(`Não foi possível remover objeto S3 '${fileKey}': ${String(error)}`);
+    }
   }
 }

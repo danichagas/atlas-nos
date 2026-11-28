@@ -1,14 +1,19 @@
-import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
+import sharp from 'sharp';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { AuthResponseDto } from './dto/auth-response.dto.js';
+import type { CreatePresignedUrlDto, PresignedUrlResponseDto } from '../storage/dto/presigned-url.dto.js';
+import { StorageService } from '../storage/storage.service.js';
+import type { AuthResponseDto, UserProfileDto } from './dto/auth-response.dto.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import type { UpdateAvatarDto } from './dto/update-avatar.dto.js';
 
 const BCRYPT_ROUNDS = 12;
+const AVATAR_SIZE_PX = 256;
 
 const USER_PUBLIC_SELECT = {
   id: true,
@@ -24,6 +29,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly storageService: StorageService,
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthResponseDto> {
@@ -81,6 +87,72 @@ export class AuthService {
     };
 
     return this.buildAuthResponse(user);
+  }
+
+  createAvatarUploadUrl(userId: string, dto: CreatePresignedUrlDto): Promise<PresignedUrlResponseDto> {
+    return this.storageService.createAvatarPresignedUploadUrl(userId, dto);
+  }
+
+  async updateAvatar(userId: string, dto: UpdateAvatarDto): Promise<UserProfileDto> {
+    this.storageService.parseAndAssertUserAvatarKey(userId, dto.fileKey);
+
+    const current = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, avatarUrl: true },
+    });
+    if (!current) {
+      throw new NotFoundException('Usuário não encontrado');
+    }
+
+    const originalBuffer = await this.storageService.getObjectBuffer(dto.fileKey);
+    const avatarWebpBuffer = await sharp(originalBuffer)
+      .rotate()
+      .resize(AVATAR_SIZE_PX, AVATAR_SIZE_PX, { fit: 'cover' })
+      .webp({ quality: 85 })
+      .toBuffer();
+
+    const publicKey = this.storageService.buildAvatarThumbnailKey(userId);
+    await this.storageService.putObjectBuffer(publicKey, avatarWebpBuffer, 'image/webp');
+    const avatarUrl = this.storageService.getPublicThumbnailUrl(publicKey);
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { avatarUrl },
+      select: USER_PUBLIC_SELECT,
+    });
+
+    const previousManagedKey = this.storageService.extractManagedPublicKey(current.avatarUrl);
+    await Promise.all([
+      this.storageService.deleteObjectQuietly(dto.fileKey),
+      ...(previousManagedKey && previousManagedKey !== publicKey
+        ? [this.storageService.deleteObjectQuietly(previousManagedKey)]
+        : []),
+    ]);
+
+    return updated;
+  }
+
+  async removeAvatar(userId: string): Promise<UserProfileDto> {
+    const current = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, avatarUrl: true },
+    });
+    if (!current) {
+      throw new NotFoundException('Usuário não encontrado');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { avatarUrl: null },
+      select: USER_PUBLIC_SELECT,
+    });
+
+    const previousManagedKey = this.storageService.extractManagedPublicKey(current.avatarUrl);
+    if (previousManagedKey) {
+      await this.storageService.deleteObjectQuietly(previousManagedKey);
+    }
+
+    return updated;
   }
 
   private async buildAuthResponse(user: AuthenticatedUser): Promise<AuthResponseDto> {

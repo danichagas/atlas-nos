@@ -309,6 +309,45 @@ export class MemoriesService {
     );
   }
 
+  async remove(user: AuthenticatedUser, memoryId: string): Promise<void> {
+    const coupleId = user.coupleId;
+    assertCoupleOwnership(coupleId, coupleId ?? '');
+
+    const existing = await this.prisma.memory.findUnique({
+      where: { id: memoryId },
+      select: {
+        id: true,
+        coupleId: true,
+        media: {
+          select: {
+            originalKey: true,
+            thumbnailKey: true,
+          },
+        },
+      },
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Memória ou cápsula não encontrada');
+    }
+
+    assertCoupleOwnership(coupleId, existing.coupleId);
+
+    await this.prisma.memory.delete({
+      where: { id: existing.id },
+    });
+
+    const keysToDelete: string[] = [];
+    for (const media of existing.media) {
+      keysToDelete.push(media.originalKey);
+      if (media.thumbnailKey) {
+        keysToDelete.push(media.thumbnailKey);
+      }
+    }
+
+    await Promise.all(keysToDelete.map((key) => this.storageService.deleteObjectQuietly(key)));
+  }
+
   private async resolveMediaUrls(mediaList: RawMediaRecord[]): Promise<MemoryMediaItemResponseDto[]> {
     return Promise.all(
       mediaList.map(async (item) => ({

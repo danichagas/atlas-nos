@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Patch, Post } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiConflictResponse,
@@ -11,10 +11,12 @@ import {
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type.js';
+import { CreatePresignedUrlDto, PresignedUrlResponseDto } from '../storage/dto/presigned-url.dto.js';
 import { AuthService } from './auth.service.js';
 import { AuthResponseDto, UserProfileDto } from './dto/auth-response.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import { UpdateAvatarDto } from './dto/update-avatar.dto.js';
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -47,5 +49,32 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Token ausente ou inválido' })
   me(@CurrentUser() user: AuthenticatedUser): UserProfileDto {
     return user;
+  }
+
+  @ApiBearerAuth()
+  @Post('me/avatar/presigned-url')
+  @ApiOperation({ summary: 'Gera Presigned PUT URL para upload de foto de perfil do usuário autenticado' })
+  @ApiCreatedResponse({ type: PresignedUrlResponseDto })
+  createAvatarPresignedUrl(
+    @CurrentUser('id') userId: string,
+    @Body() dto: CreatePresignedUrlDto,
+  ): Promise<PresignedUrlResponseDto> {
+    return this.authService.createAvatarUploadUrl(userId, dto);
+  }
+
+  @ApiBearerAuth()
+  @Patch('me/avatar')
+  @ApiOperation({ summary: 'Processa em WebP 256x256 e salva a nova foto de perfil do usuário' })
+  @ApiOkResponse({ type: UserProfileDto })
+  updateAvatar(@CurrentUser('id') userId: string, @Body() dto: UpdateAvatarDto): Promise<UserProfileDto> {
+    return this.authService.updateAvatar(userId, dto);
+  }
+
+  @ApiBearerAuth()
+  @Delete('me/avatar')
+  @ApiOperation({ summary: 'Remove a foto de perfil do usuário autenticado' })
+  @ApiOkResponse({ type: UserProfileDto })
+  removeAvatar(@CurrentUser('id') userId: string): Promise<UserProfileDto> {
+    return this.authService.removeAvatar(userId);
   }
 }
