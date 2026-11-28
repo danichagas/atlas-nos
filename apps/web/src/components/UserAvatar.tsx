@@ -1,0 +1,41 @@
+import { useState } from 'react';
+
+type AvatarSize = 'sm' | 'md' | 'lg' | 'xl';
+
+const SIZE_CLASSES: Record<AvatarSize, string> = {
+  sm: 'size-8 text-xs',
+  md: 'size-10 text-sm',
+  lg: 'size-14 text-lg',
+  xl: 'size-20 text-2xl',
+};
+
+interface UserAvatarProps {
+  name: string;
+  avatarUrl: string | null | undefined;
+  size?: AvatarSize;
+  className?: string;
+}
+
+export function UserAvatar({ name, avatarUrl, size = 'sm', className = '' }: UserAvatarProps) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const initial = name.trim().charAt(0).toUpperCase() || '?';
+  const showImage = Boolean(avatarUrl) && brokenUrl !== avatarUrl;
+
+  return (
+    <span
+      title={name}
+      className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-zinc-700/90 bg-zinc-800 font-semibold text-zinc-100 select-none ${SIZE_CLASSES[size]} ${className}`}
+    >
+      {showImage ? (
+        <img
+          src={avatarUrl!}
+          alt={name}
+          onError={() => setBrokenUrl(avatarUrl ?? null)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <span>{initial}</span>
+      )}
+    </span>
+  );
+}
