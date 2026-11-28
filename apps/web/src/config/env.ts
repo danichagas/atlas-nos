@@ -5,4 +5,5 @@ export const env = {
     /\/+$/,
     '',
   ),
+  cartoApiKey: (import.meta.env.VITE_CARTO_API_KEY ?? '').trim(),
 } as const;

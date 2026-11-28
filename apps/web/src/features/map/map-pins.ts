@@ -9,47 +9,51 @@ export function getPinVisualKind(item: Pick<MemoryItem, 'type' | 'isUnlocked'>):
 }
 
 export function createMemoryPinIcon(kind: PinVisualKind, isSelected: boolean): L.DivIcon {
-  const palette: Record<PinVisualKind, { fill: string; stroke: string; glow: string }> = {
+  const palette: Record<PinVisualKind, { fill: string; core: string; ring: string; glow: string }> = {
     memory: {
       fill: '#FB7185',
-      stroke: '#FFE4E6',
-      glow: 'rgba(251, 113, 133, 0.62)',
+      core: '#09090B',
+      ring: '#FFE4E6',
+      glow: 'rgba(251, 113, 133, 0.58)',
     },
     'capsule-locked': {
       fill: '#FBBF24',
-      stroke: '#FEF3C7',
+      core: '#09090B',
+      ring: '#FEF3C7',
       glow: 'rgba(251, 191, 36, 0.62)',
     },
     'capsule-unlocked': {
       fill: '#34D399',
-      stroke: '#D1FAE5',
+      core: '#09090B',
+      ring: '#D1FAE5',
       glow: 'rgba(52, 211, 153, 0.58)',
     },
   };
 
-  const { fill, stroke, glow } = palette[kind];
-  const scale = isSelected ? 'scale(1.16)' : 'scale(1)';
+  const { fill, core, ring, glow } = palette[kind];
+  const scale = isSelected ? 'scale(1.18) translateY(-2px)' : 'scale(1)';
 
   const innerGlyph =
     kind === 'capsule-locked'
-      ? `<path d="M17.5 16.5V15a2.5 2.5 0 0 1 5 0v1.5" stroke="#09090B" stroke-width="1.7" stroke-linecap="round"/><rect x="16" y="16.5" width="8" height="6.2" rx="1.4" fill="#09090B"/>`
+      ? `<path d="M19.5 17.2V15.6a2.5 2.5 0 0 1 5 0v1.6" stroke="${core}" stroke-width="1.75" stroke-linecap="round"/><rect x="18" y="17.2" width="8" height="6.2" rx="1.5" fill="${core}"/>`
       : kind === 'capsule-unlocked'
-        ? `<path d="M20 13.2l1.25 2.85 3.05.32-2.3 2.04.68 3-2.68-1.56-2.68 1.56.68-3-2.3-2.04 3.05-.32L20 13.2z" fill="#09090B"/>`
-        : `<circle cx="20" cy="18" r="3.6" fill="#09090B"/>`;
+        ? `<path d="M22 13.6l1.3 2.95 3.15.33-2.38 2.1.7 3.1-2.77-1.62-2.77 1.62.7-3.1-2.38-2.1 3.15-.33L22 13.6z" fill="${core}"/>`
+        : `<path d="M22 22.8s-4.4-2.68-4.4-5.45a2.55 2.55 0 0 1 4.4-1.74 2.55 2.55 0 0 1 4.4 1.74c0 2.77-4.4 5.45-4.4 5.45Z" fill="${core}"/>`;
 
   const pulseHalo =
-    kind === 'capsule-locked' ? `<circle cx="20" cy="18" r="14" fill="${fill}" class="animate-capsule-pulse" />` : '';
+    kind === 'capsule-locked' ? `<circle cx="22" cy="19" r="15" fill="${fill}" class="animate-capsule-pulse" />` : '';
 
-  const selectedRing = isSelected
-    ? `<circle cx="20" cy="18" r="16.5" fill="none" stroke="${stroke}" stroke-width="1.4" stroke-opacity="0.85" />`
+  const selectedOrbit = isSelected
+    ? `<circle cx="22" cy="19" r="17.5" fill="none" stroke="${ring}" stroke-width="1.35" stroke-opacity="0.9" />`
     : '';
 
   const html = `
-    <div style="width:40px;height:46px;display:flex;align-items:center;justify-content:center;transform:${scale};transition:transform 180ms cubic-bezier(0.16,1,0.3,1);">
-      <svg width="40" height="46" viewBox="0 0 40 46" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(0 0 10px ${glow});">
+    <div style="width:44px;height:50px;display:flex;align-items:center;justify-content:center;transform:${scale};transition:transform 200ms cubic-bezier(0.16,1,0.3,1);">
+      <svg width="44" height="50" viewBox="0 0 44 50" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(0 6px 14px rgba(0,0,0,0.65)) drop-shadow(0 0 11px ${glow});">
         ${pulseHalo}
-        ${selectedRing}
-        <path d="M20 4C12.268 4 6 10.268 6 18c0 9.45 11.55 21.35 13.14 22.95a1.22 1.22 0 0 0 1.72 0C22.45 39.35 34 27.45 34 18c0-7.732-6.268-14-14-14Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
+        ${selectedOrbit}
+        <path d="M22 4.5C13.99 4.5 7.5 10.99 7.5 19c0 9.85 11.98 22.18 13.62 23.82a1.25 1.25 0 0 0 1.76 0C24.52 41.18 36.5 28.85 36.5 19c0-8.01-6.49-14.5-14.5-14.5Z" fill="${fill}" stroke="${ring}" stroke-width="1.4"/>
+        <circle cx="22" cy="18.6" r="9.2" fill="rgba(255,255,255,0.16)" />
         ${innerGlyph}
       </svg>
     </div>
@@ -58,18 +62,18 @@ export function createMemoryPinIcon(kind: PinVisualKind, isSelected: boolean): L
   return L.divIcon({
     className: 'atlas-custom-pin',
     html,
-    iconSize: [40, 46],
-    iconAnchor: [20, 42],
+    iconSize: [44, 50],
+    iconAnchor: [22, 44],
   });
 }
 
 export function createSimulatedGpsIcon(): L.DivIcon {
   const html = `
-    <div style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;cursor:grab;" title="Arraste para simular sua posição GPS">
-      <svg width="38" height="38" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(0 0 12px rgba(56,189,248,0.75));">
-        <circle cx="19" cy="19" r="15" fill="rgba(56,189,248,0.20)" stroke="#38BDF8" stroke-width="1.2" stroke-dasharray="3 3"/>
-        <circle cx="19" cy="19" r="8" fill="#38BDF8" stroke="#F4F4F5" stroke-width="2.2"/>
-        <circle cx="19" cy="19" r="2.5" fill="#09090B"/>
+    <div style="width:42px;height:42px;display:flex;align-items:center;justify-content:center;cursor:grab;" title="Arraste para simular sua posição GPS">
+      <svg width="42" height="42" viewBox="0 0 42 42" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(0 0 14px rgba(56,189,248,0.8));">
+        <circle cx="21" cy="21" r="17" fill="rgba(56,189,248,0.16)" stroke="#38BDF8" stroke-width="1.2" stroke-dasharray="3 3"/>
+        <circle cx="21" cy="21" r="8.5" fill="#38BDF8" stroke="#F4F4F5" stroke-width="2.2"/>
+        <circle cx="21" cy="21" r="2.6" fill="#09090B"/>
       </svg>
     </div>
   `;
@@ -77,7 +81,7 @@ export function createSimulatedGpsIcon(): L.DivIcon {
   return L.divIcon({
     className: 'atlas-custom-pin',
     html,
-    iconSize: [38, 38],
-    iconAnchor: [19, 19],
+    iconSize: [42, 42],
+    iconAnchor: [21, 21],
   });
 }

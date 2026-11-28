@@ -21,48 +21,71 @@ body,
   background-color: #09090b;
 }
 
-/* Ajustes sutis do Leaflet para o tema CartoDB Dark Matter */
+/* Superfície de vidro com luz especular sutil na borda superior */
+.atlas-glass {
+  background: linear-gradient(180deg, rgba(24, 24, 28, 0.86) 0%, rgba(14, 14, 17, 0.82) 100%);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(63, 63, 70, 0.55);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.07),
+    0 24px 64px -16px rgba(0, 0, 0, 0.78);
+}
+
+.atlas-glass-subtle {
+  background: rgba(16, 16, 20, 0.76);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(39, 39, 42, 0.85);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.05),
+    0 14px 36px -10px rgba(0, 0, 0, 0.65);
+}
+
+/* Textura óptica analógica discreta */
+.atlas-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.35'/%3E%3C/svg%3E");
+  opacity: 0.045;
+  mix-blend-mode: overlay;
+}
+
+/* Calibração escura do Leaflet + camadas Esri / OSM Nocturne */
 .atlas-leaflet-map.leaflet-container {
   background-color: #09090b;
   font-family: var(--font-sans);
 }
 
+.atlas-tiles-esri-base {
+  filter: brightness(0.84) contrast(1.12) saturate(0.85);
+}
+
+.atlas-tiles-esri-labels {
+  filter: brightness(1.06) contrast(1.08);
+  opacity: 0.88;
+}
+
+.atlas-tiles-osm-nocturne {
+  filter: invert(100%) hue-rotate(180deg) saturate(26%) brightness(84%) contrast(112%);
+}
+
+.atlas-tiles-google-dark {
+  filter: invert(92%) hue-rotate(180deg) saturate(78%) brightness(92%) contrast(104%);
+}
+
 .atlas-leaflet-map .leaflet-control-attribution {
-  background: rgba(9, 9, 11, 0.72) !important;
+  background: rgba(9, 9, 11, 0.68) !important;
   backdrop-filter: blur(8px);
-  border-top: 1px solid rgba(39, 39, 42, 0.7);
-  border-left: 1px solid rgba(39, 39, 42, 0.7);
+  border-top: 1px solid rgba(39, 39, 42, 0.55);
+  border-left: 1px solid rgba(39, 39, 42, 0.55);
   border-top-left-radius: 8px;
-  color: #71717a !important;
-  font-size: 10px;
+  color: #52525b !important;
+  font-size: 9.5px;
   padding: 2px 8px;
 }
 
 .atlas-leaflet-map .leaflet-control-attribution a {
-  color: #a1a1aa !important;
+  color: #71717a !important;
   text-decoration: none;
-}
-
-.atlas-leaflet-map .leaflet-control-zoom {
-  border: 1px solid #27272a !important;
-  border-radius: 12px !important;
-  overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
-}
-
-.atlas-leaflet-map .leaflet-control-zoom a {
-  background: rgba(24, 24, 27, 0.85) !important;
-  backdrop-filter: blur(12px);
-  color: #f4f4f5 !important;
-  border-bottom: 1px solid #27272a !important;
-  width: 34px !important;
-  height: 34px !important;
-  line-height: 32px !important;
-  transition: background-color 150ms ease;
-}
-
-.atlas-leaflet-map .leaflet-control-zoom a:hover {
-  background: rgba(39, 39, 42, 0.95) !important;
 }
 
 .atlas-custom-pin {
@@ -70,36 +93,55 @@ body,
   border: 0 !important;
 }
 
+/* Tooltip escuro customizado ao passar o mouse sobre um pin */
+.atlas-pin-tooltip.leaflet-tooltip {
+  background: rgba(15, 15, 18, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(63, 63, 70, 0.65);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 28px rgba(0, 0, 0, 0.65);
+  color: #f4f4f5;
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.atlas-pin-tooltip.leaflet-tooltip-top::before {
+  border-top-color: rgba(63, 63, 70, 0.65);
+}
+
 @keyframes capsule-halo-pulse {
   0%,
   100% {
     transform: scale(1);
-    opacity: 0.48;
+    opacity: 0.46;
   }
   50% {
     transform: scale(1.42);
-    opacity: 0.12;
+    opacity: 0.1;
   }
 }
 
 .animate-capsule-pulse {
-  animation: capsule-halo-pulse 2.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation: capsule-halo-pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   transform-origin: center;
 }
 
 @keyframes vault-reveal {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.985);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
 .animate-vault-reveal {
-  animation: vault-reveal 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: vault-reveal 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

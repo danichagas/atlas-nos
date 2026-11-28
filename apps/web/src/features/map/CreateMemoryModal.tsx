@@ -15,6 +15,7 @@ const RADIUS_PRESETS = [50, 150, 300, 1000] as const;
 interface CreateMemoryModalProps {
   isOpen: boolean;
   initialCoords: { lat: number; lng: number };
+  initialType?: MemoryType;
   onClose: () => void;
   onRequestPickOnMap: () => void;
   onCreated: (created: MemoryItem) => void;
@@ -29,11 +30,12 @@ function todayIsoDate(): string {
 export function CreateMemoryModal({
   isOpen,
   initialCoords,
+  initialType = 'MEMORY',
   onClose,
   onRequestPickOnMap,
   onCreated,
 }: CreateMemoryModalProps) {
-  const [type, setType] = useState<MemoryType>('MEMORY');
+  const [type, setType] = useState<MemoryType>(initialType);
   const [title, setTitle] = useState('');
   const [placeName, setPlaceName] = useState('');
   const [memoryDate, setMemoryDate] = useState(todayIsoDate);
@@ -183,10 +185,10 @@ export function CreateMemoryModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-memory-title"
-      className="fixed inset-0 z-[1050] flex items-center justify-center bg-black/70 px-4 py-6 backdrop-blur-xs"
+      className="fixed inset-0 z-[1050] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-xs"
     >
-      <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/95 shadow-2xl backdrop-blur-md">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-6 py-4">
+      <div className="atlas-glass animate-vault-reveal flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl">
+        <div className="flex items-center justify-between border-b border-zinc-800/80 px-6 py-4">
           <h2 id="create-memory-title" className="font-serif text-2xl font-medium text-zinc-100">
             Guardar neste ponto
           </h2>
@@ -201,8 +203,7 @@ export function CreateMemoryModal({
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-          {/* Alternância Memória vs Cápsula */}
-          <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 p-1">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/85 p-1">
             <button
               type="button"
               onClick={() => setType('MEMORY')}
@@ -213,7 +214,7 @@ export function CreateMemoryModal({
               }`}
             >
               <Sparkles className="size-3.5" />
-              Memória
+              Memória aberta
             </button>
             <button
               type="button"
@@ -241,7 +242,7 @@ export function CreateMemoryModal({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={type === 'CAPSULE' ? 'Ex.: Leia quando voltarmos aqui' : 'Ex.: Aquele café na chuva'}
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+              className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
             />
           </div>
 
@@ -256,12 +257,12 @@ export function CreateMemoryModal({
                 required
                 value={memoryDate}
                 onChange={(e) => setMemoryDate(e.target.value)}
-                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2 text-sm text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2 text-sm text-zinc-100 focus:border-zinc-600 focus:outline-none"
               />
             </div>
             <div>
               <label htmlFor="mem-place" className="mb-1 block text-xs font-medium text-zinc-300">
-                Nome do lugar <span className="text-zinc-500">(opcional)</span>
+                Lugar <span className="text-zinc-500">(opcional)</span>
               </label>
               <input
                 id="mem-place"
@@ -269,23 +270,22 @@ export function CreateMemoryModal({
                 maxLength={255}
                 value={placeName}
                 onChange={(e) => setPlaceName(e.target.value)}
-                placeholder="Ex.: Mirante Dona Marta"
-                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                placeholder="Ex.: Parque Ibirapuera"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Coordenadas + botão escolher no mapa */}
-          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/60 p-3">
+          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/65 p-3">
             <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="text-zinc-400">Coordenadas no mapa</span>
+              <span className="text-zinc-400">Coordenadas exatas</span>
               <button
                 type="button"
                 onClick={onRequestPickOnMap}
                 className="inline-flex items-center gap-1 font-medium text-rose-300 hover:text-rose-200"
               >
                 <Crosshair className="size-3.5" />
-                Escolher clicando no mapa
+                Apontar no mapa
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -308,7 +308,6 @@ export function CreateMemoryModal({
             </div>
           </div>
 
-          {/* Regras da Cápsula do Tempo */}
           {type === 'CAPSULE' && (
             <div className="space-y-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.05] p-3.5">
               <p className="text-xs font-medium text-amber-200">Condições de abertura do cofre</p>
@@ -370,7 +369,7 @@ export function CreateMemoryModal({
 
           <div>
             <label htmlFor="mem-content" className="mb-1 block text-xs font-medium text-zinc-300">
-              {type === 'CAPSULE' ? 'Carta secreta' : 'O que aconteceu aqui'}
+              {type === 'CAPSULE' ? 'Carta secreta' : 'Relato'}
             </label>
             <textarea
               id="mem-content"
@@ -383,11 +382,10 @@ export function CreateMemoryModal({
                   ? 'Escreva o que só poderá ser lido quando o cofre se abrir…'
                   : 'Registre os detalhes que vocês nunca querem esquecer…'
               }
-              className="w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2.5 font-serif text-base text-zinc-100 placeholder:font-sans placeholder:text-sm placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+              className="w-full resize-none rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 font-serif text-base text-zinc-100 placeholder:font-sans placeholder:text-sm placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
             />
           </div>
 
-          {/* Upload de fotografia + barra de progresso MinIO */}
           <div>
             <span className="mb-1.5 block text-xs font-medium text-zinc-300">
               Fotografia <span className="text-zinc-500">(JPEG, PNG ou WebP)</span>
@@ -444,7 +442,7 @@ export function CreateMemoryModal({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 border-t border-zinc-800 pt-4">
+          <div className="flex items-center justify-end gap-2 border-t border-zinc-800/80 pt-4">
             <button
               type="button"
               disabled={submitting}
@@ -458,8 +456,8 @@ export function CreateMemoryModal({
               disabled={submitting}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-zinc-950 transition disabled:opacity-60 ${
                 type === 'CAPSULE'
-                  ? 'bg-amber-400 shadow-[0_0_20px_rgba(251,191,36,0.25)] hover:bg-amber-300'
-                  : 'bg-rose-400 shadow-[0_0_20px_rgba(251,113,133,0.25)] hover:bg-rose-300'
+                  ? 'bg-amber-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_0_20px_rgba(251,191,36,0.28)] hover:bg-amber-300'
+                  : 'bg-rose-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_0_20px_rgba(251,113,133,0.28)] hover:bg-rose-300'
               }`}
             >
               {submitting && <Loader2 className="size-3.5 animate-spin" />}
