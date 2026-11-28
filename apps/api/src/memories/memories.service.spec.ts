@@ -248,4 +248,45 @@ describe('MemoriesService', () => {
     expect(unlocked.content).toBe('Surpresa desbloqueada!');
     expect(unlocked.media).toHaveLength(1);
   });
+
+  it('remove exclui memória do próprio casal, limpa objetos S3 e bloqueia exclusão de outro casal', async () => {
+    const memoryId = '77777777-7777-4777-8777-777777777777';
+    const deleteObjectQuietly = vi.fn().mockResolvedValue(undefined);
+    const storage = {
+      ...makeStorageMock(),
+      deleteObjectQuietly,
+    } as unknown as StorageService;
+
+    const deleteMemory = vi.fn().mockResolvedValue({});
+    const prisma = {
+      memory: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({
+            id: memoryId,
+            coupleId,
+            media: [
+              {
+                originalKey: `originals/${coupleId}/a.jpg`,
+                thumbnailKey: `thumbnails/${coupleId}/a.webp`,
+              },
+            ],
+          })
+          .mockResolvedValueOnce({
+            id: memoryId,
+            coupleId: otherCoupleId,
+            media: [],
+          }),
+        delete: deleteMemory,
+      },
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, storage, {} as QueueService);
+    await service.remove(user, memoryId);
+
+    expect(deleteMemory).toHaveBeenCalledWith({ where: { id: memoryId } });
+    expect(deleteObjectQuietly).toHaveBeenCalledTimes(2);
+
+    await expect(service.remove(user, memoryId)).rejects.toThrow(ForbiddenException);
+  });
 });

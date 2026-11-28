@@ -1,7 +1,9 @@
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
+import sharp from 'sharp';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import type { StorageService } from '../storage/storage.service.js';
 import { AuthService } from './auth.service.js';
 
 describe('AuthService', () => {
@@ -9,7 +11,7 @@ describe('AuthService', () => {
     id: '11111111-1111-4111-8111-111111111111',
     name: 'Daniel',
     email: 'daniel@example.com',
-    avatarUrl: null,
+    avatarUrl: null as string | null,
     coupleId: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
   };
@@ -24,7 +26,7 @@ describe('AuthService', () => {
     } as unknown as PrismaService;
     const jwt = { signAsync: vi.fn().mockResolvedValue('signed-token') } as unknown as JwtService;
 
-    const service = new AuthService(prisma, jwt);
+    const service = new AuthService(prisma, jwt, {} as StorageService);
     const response = await service.register({
       name: 'Daniel',
       email: 'daniel@example.com',
@@ -42,7 +44,7 @@ describe('AuthService', () => {
     const prisma = {
       user: { findUnique: vi.fn().mockResolvedValue({ id: baseUser.id }) },
     } as unknown as PrismaService;
-    const service = new AuthService(prisma, {} as JwtService);
+    const service = new AuthService(prisma, {} as JwtService, {} as StorageService);
 
     await expect(
       service.register({ name: 'Daniel', email: 'daniel@example.com', password: 'Password123!' }),
@@ -56,7 +58,7 @@ describe('AuthService', () => {
     } as unknown as PrismaService;
     const jwt = { signAsync: vi.fn().mockResolvedValue('login-token') } as unknown as JwtService;
 
-    const service = new AuthService(prisma, jwt);
+    const service = new AuthService(prisma, jwt, {} as StorageService);
     const ok = await service.login({ email: baseUser.email, password: 'CorrectPass123!' });
     expect(ok.accessToken).toBe('login-token');
     expect(ok.user).not.toHaveProperty('passwordHash');
@@ -64,5 +66,48 @@ describe('AuthService', () => {
     await expect(service.login({ email: baseUser.email, password: 'WrongPassword' })).rejects.toThrow(
       UnauthorizedException,
     );
+  });
+
+  it('processa avatar 256x256 em WebP e atualiza avatarUrl do usuário', async () => {
+    const inputPng = await sharp({
+      create: { width: 600, height: 400, channels: 3, background: { r: 240, g: 100, b: 130 } },
+    })
+      .png()
+      .toBuffer();
+
+    let savedBuffer: Buffer | null = null;
+    const publicKey = `thumbnails/avatars/${baseUser.id}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.webp`;
+    const avatarUrl = `http://localhost:9000/atlas-media/${publicKey}`;
+
+    const storage = {
+      parseAndAssertUserAvatarKey: vi.fn(),
+      getObjectBuffer: vi.fn().mockResolvedValue(inputPng),
+      buildAvatarThumbnailKey: vi.fn().mockReturnValue(publicKey),
+      putObjectBuffer: vi.fn(async (_key: string, body: Buffer) => {
+        savedBuffer = body;
+      }),
+      getPublicThumbnailUrl: vi.fn().mockReturnValue(avatarUrl),
+      extractManagedPublicKey: vi.fn().mockReturnValue(null),
+      deleteObjectQuietly: vi.fn().mockResolvedValue(undefined),
+    } as unknown as StorageService;
+
+    const prisma = {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ id: baseUser.id, avatarUrl: null }),
+        update: vi.fn().mockResolvedValue({ ...baseUser, avatarUrl }),
+      },
+    } as unknown as PrismaService;
+
+    const service = new AuthService(prisma, {} as JwtService, storage);
+    const result = await service.updateAvatar(baseUser.id, {
+      fileKey: `originals/avatars/${baseUser.id}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.png`,
+    });
+
+    expect(result.avatarUrl).toBe(avatarUrl);
+    expect(savedBuffer).not.toBeNull();
+    const meta = await sharp(savedBuffer!).metadata();
+    expect(meta.format).toBe('webp');
+    expect(meta.width).toBe(256);
+    expect(meta.height).toBe(256);
   });
 });
