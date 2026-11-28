@@ -84,3 +84,4 @@ CLAUDE.md
 .agents/
 _agent/
 _agents/
+skills-lock.json
