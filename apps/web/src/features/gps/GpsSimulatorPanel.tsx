@@ -3,23 +3,19 @@ import { Crosshair, LocateFixed, Navigation2, X } from 'lucide-react';
 interface GpsSimulatorPanelProps {
   enabled: boolean;
   coords: { lat: number; lng: number } | null;
-  usingRealGps: boolean;
   gpsLoading: boolean;
-  gpsError: string | null;
   onToggleSimulator: () => void;
   onCenterMarkerOnView: () => void;
-  onRequestRealGps: () => void;
+  onExitToRealGps: () => void;
 }
 
 export function GpsSimulatorPanel({
   enabled,
   coords,
-  usingRealGps,
   gpsLoading,
-  gpsError,
   onToggleSimulator,
   onCenterMarkerOnView,
-  onRequestRealGps,
+  onExitToRealGps,
 }: GpsSimulatorPanelProps) {
   if (!enabled) {
     return (
@@ -54,7 +50,8 @@ export function GpsSimulatorPanel({
       </div>
 
       <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
-        Arraste o cursor azul no mapa até entrar no círculo âmbar de uma cápsula e clique em desbloquear.
+        Enquanto ativo, o GPS real fica pausado e não puxa o mapa. Arraste o marcador azul até o círculo âmbar para
+        testar o desbloqueio.
       </p>
 
       {coords && (
@@ -62,11 +59,9 @@ export function GpsSimulatorPanel({
           <span>
             {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
           </span>
-          <span className="text-[10px] text-zinc-500">{usingRealGps ? 'GPS real' : 'Simulado'}</span>
+          <span className="text-[10px] text-zinc-500">Simulado</span>
         </div>
       )}
-
-      {gpsError && <p className="mt-2 text-[11px] text-rose-300">{gpsError}</p>}
 
       <div className="mt-2.5 grid grid-cols-2 gap-1.5">
         <button
@@ -80,11 +75,11 @@ export function GpsSimulatorPanel({
         <button
           type="button"
           disabled={gpsLoading}
-          onClick={onRequestRealGps}
+          onClick={onExitToRealGps}
           className="inline-flex items-center justify-center gap-1 rounded-xl border border-zinc-800 bg-zinc-950/75 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-60"
         >
           <LocateFixed className="size-3 text-emerald-400" />
-          {gpsLoading ? 'Obtendo…' : 'Usar GPS real'}
+          {gpsLoading ? 'Obtendo…' : 'Voltar ao GPS real'}
         </button>
       </div>
     </div>
