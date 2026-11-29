@@ -67,6 +67,25 @@ export function createMemoryPinIcon(kind: PinVisualKind, isSelected: boolean): L
   });
 }
 
+/** Ponto azul suave com pulso discreto indicando a localização real do usuário. */
+export function createRealUserLocationIcon(): L.DivIcon {
+  const html = `
+    <div style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;pointer-events:none;">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;">
+        <circle cx="16" cy="16" r="9" fill="#60A5FA" class="animate-user-location-pulse" />
+        <circle cx="16" cy="16" r="6.5" fill="#3B82F6" stroke="#F4F4F5" stroke-width="2" style="filter:drop-shadow(0 0 8px rgba(59,130,246,0.75));" />
+      </svg>
+    </div>
+  `;
+
+  return L.divIcon({
+    className: 'atlas-custom-pin',
+    html,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
+}
+
 export function createSimulatedGpsIcon(): L.DivIcon {
   const html = `
     <div style="width:42px;height:42px;display:flex;align-items:center;justify-content:center;cursor:grab;" title="Arraste para simular sua posição GPS">
