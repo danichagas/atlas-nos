@@ -1,7 +1,12 @@
 # Infraestrutura local do Atlas NOS.
 # Uso: `npm run docker:up` (ou `docker compose up -d`) a partir da raiz do monorepo.
-# Todas as variáveis possuem valores padrão; sobrescreva-as criando um `.env` na raiz
-# a partir do `.env.example`.
+#
+# AVISO DE SEGURANÇA (USO EXCLUSIVO EM DESENVOLVIMENTO LOCAL):
+# - Os valores padrão abaixo (`atlas`, `atlasminio123`) são placeholders públicos apenas para
+#   ambiente local isolado e NUNCA devem ser usados em staging ou produção.
+# - Todas as portas publicadas são vinculadas exclusivamente ao loopback (`127.0.0.1`) para
+#   impedir exposição acidental na rede local (LAN / Wi-Fi compartilhado).
+# - Sobrescreva as credenciais criando um `.env` local (ignorado pelo Git) a partir de `.env.example`.
 
 name: atlas-nos
 
@@ -19,7 +24,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-atlas}
       POSTGRES_DB: ${POSTGRES_DB:-atlasnos}
     ports:
-      - '${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -45,8 +50,8 @@ services:
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-atlas}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
     ports:
-      - '${RABBITMQ_AMQP_PORT:-5672}:5672'
-      - '${RABBITMQ_MANAGEMENT_PORT:-15672}:15672'
+      - '127.0.0.1:${RABBITMQ_AMQP_PORT:-5672}:5672'
+      - '127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672'
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -74,8 +79,8 @@ services:
       # CORS da API S3 (nível de servidor) liberado apenas para o front-end.
       MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_CORS_ALLOWED_ORIGIN:-http://localhost:5173}
     ports:
-      - '${MINIO_API_PORT:-9000}:9000'
-      - '${MINIO_CONSOLE_PORT:-9001}:9001'
+      - '127.0.0.1:${MINIO_API_PORT:-9000}:9000'
+      - '127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001'
     volumes:
       - minio_data:/data
     healthcheck:

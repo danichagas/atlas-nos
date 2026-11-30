@@ -44,6 +44,8 @@ secrets/
 *.sqlite3
 *.db
 *.dump
+*.sql.gz
+*.dump.sql
 uploads/
 
 # Logs e processos
