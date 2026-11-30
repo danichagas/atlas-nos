@@ -1,210 +1,247 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { calculateDistanceMeters } from '../../lib/geo.ts';
 
 export interface UserCoordinates {
   lat: number;
   lng: number;
-  accuracyMeters: number;
+  accuracy: number;
 }
 
-export type GeolocationStatus = 'idle' | 'loading' | 'granted' | 'denied' | 'timeout' | 'unavailable' | 'unsupported';
+export type GeolocationStatus = 'locating' | 'refining' | 'precise' | 'low_accuracy' | 'error';
+
+export interface UseUserLocationOptions {
+  enabled?: boolean;
+  paused?: boolean;
+}
 
 export interface UseUserLocationResult {
   coords: UserCoordinates | null;
+  lat: number | null;
+  lng: number | null;
+  accuracy: number | null;
   status: GeolocationStatus;
   errorMessage: string | null;
-  isLoading: boolean;
+  isLocating: boolean;
   isRefining: boolean;
-  isApproximate: boolean;
+  isPrecise: boolean;
+  isLowAccuracy: boolean;
   hasError: boolean;
   requestLocation: (onSuccess?: (coords: UserCoordinates) => void, onFailure?: (message: string) => void) => void;
 }
 
-const HIGH_ACCURACY_OPTIONS: PositionOptions = {
+const WATCH_OPTIONS: PositionOptions = {
   enableHighAccuracy: true,
   timeout: 15_000,
   maximumAge: 0,
 };
 
-const TARGET_EXACT_ACCURACY_METERS = 22;
-const REFINEMENT_WINDOW_MS = 12_000;
-const APPROXIMATE_THRESHOLD_METERS = 150;
+const PRECISE_THRESHOLD_METERS = 50;
+const LOW_ACCURACY_THRESHOLD_METERS = 150;
+const LOW_ACCURACY_GRACE_MS = 10_000;
+const MIN_SIGNIFICANT_MOVE_METERS = 20;
 
 function isBrowserGeolocationSupported(): boolean {
   return typeof navigator !== 'undefined' && 'geolocation' in navigator;
 }
 
-function mapGeolocationError(error: GeolocationPositionError): {
-  status: GeolocationStatus;
-  message: string;
-} {
+function mapGeolocationErrorMessage(error: GeolocationPositionError): string {
   switch (error.code) {
     case error.PERMISSION_DENIED:
-      return {
-        status: 'denied',
-        message: 'A localização está desativada para este site.',
-      };
+      return 'A localização está desativada para este site.';
     case error.TIMEOUT:
-      return {
-        status: 'timeout',
-        message: 'Não foi possível obter o sinal de GPS a tempo.',
-      };
+      return 'Não foi possível obter o sinal de GPS a tempo.';
     default:
-      return {
-        status: 'unavailable',
-        message: 'Sua localização atual não pôde ser determinada.',
-      };
+      return 'Sua localização atual não pôde ser determinada.';
   }
 }
 
-export function useUserLocation(autoRequestOnMount = true): UseUserLocationResult {
+export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLocationResult {
+  const { enabled = true, paused = false } = options;
   const supported = isBrowserGeolocationSupported();
 
   const [coords, setCoords] = useState<UserCoordinates | null>(null);
-  const [status, setStatus] = useState<GeolocationStatus>(() => {
-    if (!supported) return 'unsupported';
-    return autoRequestOnMount ? 'loading' : 'idle';
-  });
-  const [isRefining, setIsRefining] = useState(false);
+  const [status, setStatus] = useState<GeolocationStatus>(() => (supported ? 'locating' : 'error'));
   const [errorMessage, setErrorMessage] = useState<string | null>(() =>
     supported ? null : 'Seu navegador não suporta geolocalização.',
   );
 
   const mountedRef = useRef(true);
+  const pausedRef = useRef(paused);
   const requestSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
-  const refineTimerRef = useRef<number | null>(null);
+  const graceTimerRef = useRef<number | null>(null);
+  const graceElapsedRef = useRef(false);
+  const currentFixRef = useRef<UserCoordinates | null>(null);
 
-  const stopActiveWatch = useCallback(() => {
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+
+  const stopWatcher = useCallback(() => {
     if (watchIdRef.current !== null && isBrowserGeolocationSupported()) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
-    if (refineTimerRef.current !== null) {
-      window.clearTimeout(refineTimerRef.current);
-      refineTimerRef.current = null;
+    if (graceTimerRef.current !== null) {
+      window.clearTimeout(graceTimerRef.current);
+      graceTimerRef.current = null;
     }
   }, []);
 
-  const executeHighPrecisionWatch = useCallback(
+  const startContinuousWatch = useCallback(
     (seq: number, onSuccess?: (resolved: UserCoordinates) => void, onFailure?: (message: string) => void) => {
-      if (!isBrowserGeolocationSupported()) return;
+      if (!isBrowserGeolocationSupported() || pausedRef.current) return;
 
-      stopActiveWatch();
+      stopWatcher();
+      graceElapsedRef.current = false;
 
-      let receivedAnyFix = false;
-      let bestAccuracy = Number.POSITIVE_INFINITY;
-      let lastNotifiedAccuracy = Number.POSITIVE_INFINITY;
+      let notifiedCaller = false;
+      let bestNotifiedAccuracy = Number.POSITIVE_INFINITY;
 
-      const finishRefinement = () => {
-        if (!mountedRef.current || seq !== requestSeqRef.current) return;
-        stopActiveWatch();
-        setIsRefining(false);
-      };
+      graceTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current || pausedRef.current || seq !== requestSeqRef.current) return;
+        graceElapsedRef.current = true;
+
+        const latest = currentFixRef.current;
+        if (!latest) return;
+
+        if (latest.accuracy > LOW_ACCURACY_THRESHOLD_METERS) {
+          setStatus('low_accuracy');
+        } else if (latest.accuracy > PRECISE_THRESHOLD_METERS) {
+          // Leituras intermediárias (51m–150m) encerram o aviso de refinamento após 10s mantendo o watcher ativo
+          setStatus('precise');
+        }
+      }, LOW_ACCURACY_GRACE_MS);
 
       const watchId = navigator.geolocation.watchPosition(
         (position) => {
-          if (!mountedRef.current || seq !== requestSeqRef.current) return;
+          if (!mountedRef.current || pausedRef.current || seq !== requestSeqRef.current) return;
 
-          const accuracyMeters = Math.max(1, Math.round(position.coords.accuracy));
+          const nextAccuracy = Math.max(1, Math.round(position.coords.accuracy));
           const nextCoords: UserCoordinates = {
             lat: position.coords.latitude,
             lng: position.coords.longitude,
-            accuracyMeters,
+            accuracy: nextAccuracy,
           };
 
-          const isFirstFix = !receivedAnyFix;
-          const isBetterAccuracy = accuracyMeters < bestAccuracy;
+          const prev = currentFixRef.current;
+          const isFirstReading = prev === null;
+          const isMorePrecise = prev !== null && nextAccuracy < prev.accuracy;
+          const movedDistance =
+            prev !== null ? calculateDistanceMeters(prev.lat, prev.lng, nextCoords.lat, nextCoords.lng) : 0;
+          const hasMovedSignificantly =
+            prev !== null && movedDistance >= Math.max(MIN_SIGNIFICANT_MOVE_METERS, nextAccuracy * 0.5);
 
-          if (isFirstFix || isBetterAccuracy) {
-            receivedAnyFix = true;
-            bestAccuracy = Math.min(bestAccuracy, accuracyMeters);
+          if (isFirstReading || isMorePrecise || hasMovedSignificantly) {
+            currentFixRef.current = nextCoords;
             setCoords(nextCoords);
-            setStatus('granted');
             setErrorMessage(null);
 
-            const significantUpgrade = lastNotifiedAccuracy > 45 && accuracyMeters <= lastNotifiedAccuracy * 0.65;
+            if (nextAccuracy <= PRECISE_THRESHOLD_METERS) {
+              setStatus('precise');
+            } else if (graceElapsedRef.current) {
+              setStatus(nextAccuracy > LOW_ACCURACY_THRESHOLD_METERS ? 'low_accuracy' : 'precise');
+            } else {
+              setStatus('refining');
+            }
 
-            if (isFirstFix || significantUpgrade) {
-              lastNotifiedAccuracy = accuracyMeters;
+            const upgradedSharply =
+              bestNotifiedAccuracy > PRECISE_THRESHOLD_METERS && nextAccuracy <= bestNotifiedAccuracy * 0.65;
+
+            if (!notifiedCaller || upgradedSharply) {
+              notifiedCaller = true;
+              bestNotifiedAccuracy = Math.min(bestNotifiedAccuracy, nextAccuracy);
               onSuccess?.(nextCoords);
             }
           }
-
-          if (accuracyMeters <= TARGET_EXACT_ACCURACY_METERS) {
-            finishRefinement();
-          } else if (isFirstFix) {
-            setIsRefining(true);
-            if (refineTimerRef.current !== null) {
-              window.clearTimeout(refineTimerRef.current);
-            }
-            refineTimerRef.current = window.setTimeout(finishRefinement, REFINEMENT_WINDOW_MS);
-          }
         },
         (err) => {
-          if (!mountedRef.current || seq !== requestSeqRef.current) return;
+          if (!mountedRef.current || pausedRef.current || seq !== requestSeqRef.current) return;
 
-          // Se já obtivemos uma leitura válida e apenas o refinamento posterior expirou, preservamos a coordenada.
-          if (receivedAnyFix) {
-            finishRefinement();
+          // Se já possuímos uma coordenada válida, preservamos a última posição conhecida sem quebrar a sessão
+          if (currentFixRef.current !== null) {
+            if (currentFixRef.current.accuracy > LOW_ACCURACY_THRESHOLD_METERS) {
+              setStatus('low_accuracy');
+            }
             return;
           }
 
-          stopActiveWatch();
-          setIsRefining(false);
-          const mapped = mapGeolocationError(err);
-          setStatus(mapped.status);
-          setErrorMessage(mapped.message);
-          onFailure?.(mapped.message);
+          stopWatcher();
+          const msg = mapGeolocationErrorMessage(err);
+          setStatus('error');
+          setErrorMessage(msg);
+          onFailure?.(msg);
         },
-        HIGH_ACCURACY_OPTIONS,
+        WATCH_OPTIONS,
       );
 
       watchIdRef.current = watchId;
     },
-    [stopActiveWatch],
+    [stopWatcher],
   );
 
   useEffect(() => {
     mountedRef.current = true;
-    if (autoRequestOnMount && supported) {
-      const seq = ++requestSeqRef.current;
-      executeHighPrecisionWatch(seq);
+
+    if (!enabled || paused || !supported) {
+      stopWatcher();
+      return () => {
+        mountedRef.current = false;
+        stopWatcher();
+      };
     }
+
+    const seq = ++requestSeqRef.current;
+    startContinuousWatch(seq);
+
     return () => {
       mountedRef.current = false;
-      stopActiveWatch();
+      stopWatcher();
     };
-  }, [autoRequestOnMount, supported, executeHighPrecisionWatch, stopActiveWatch]);
+  }, [enabled, paused, supported, startContinuousWatch, stopWatcher]);
 
   const requestLocation = useCallback(
     (onSuccess?: (resolved: UserCoordinates) => void, onFailure?: (message: string) => void) => {
       if (!isBrowserGeolocationSupported()) {
         const msg = 'Seu navegador não suporta geolocalização.';
-        setStatus('unsupported');
+        setStatus('error');
         setErrorMessage(msg);
         onFailure?.(msg);
         return;
       }
-      const seq = ++requestSeqRef.current;
-      setStatus('loading');
-      setIsRefining(false);
-      setErrorMessage(null);
-      executeHighPrecisionWatch(seq, onSuccess, onFailure);
-    },
-    [executeHighPrecisionWatch],
-  );
 
-  const hasError = status === 'denied' || status === 'timeout' || status === 'unavailable' || status === 'unsupported';
-  const isApproximate = coords !== null && coords.accuracyMeters > APPROXIMATE_THRESHOLD_METERS;
+      if (pausedRef.current) return;
+
+      const seq = ++requestSeqRef.current;
+      if (currentFixRef.current === null) {
+        setStatus('locating');
+      } else if (currentFixRef.current.accuracy > PRECISE_THRESHOLD_METERS) {
+        setStatus('refining');
+      }
+      setErrorMessage(null);
+
+      // Se já temos uma leitura muito precisa em mãos, entrega imediatamente enquanto continua refinando
+      if (currentFixRef.current && currentFixRef.current.accuracy <= PRECISE_THRESHOLD_METERS) {
+        onSuccess?.(currentFixRef.current);
+      }
+
+      startContinuousWatch(seq, onSuccess, onFailure);
+    },
+    [startContinuousWatch],
+  );
 
   return {
     coords,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    accuracy: coords?.accuracy ?? null,
     status,
     errorMessage,
-    isLoading: status === 'loading',
-    isRefining,
-    isApproximate,
-    hasError,
+    isLocating: !paused && status === 'locating',
+    isRefining: !paused && status === 'refining',
+    isPrecise: !paused && status === 'precise',
+    isLowAccuracy: !paused && status === 'low_accuracy',
+    hasError: !paused && status === 'error',
     requestLocation,
   };
 }
