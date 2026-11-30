@@ -93,7 +93,7 @@ export function createDraftCreationPinIcon(type: MemoryType): L.DivIcon {
   const glow = type === 'CAPSULE' ? 'rgba(251, 191, 36, 0.72)' : 'rgba(251, 113, 133, 0.72)';
 
   const html = `
-    <div style="width:48px;height:54px;display:flex;align-items:center;justify-content:center;cursor:grab;" title="Arraste para ajustar o ponto exato">
+    <div class="cursor-grab active:cursor-grabbing" style="width:48px;height:54px;display:flex;align-items:center;justify-content:center;" title="Arraste para ajustar o ponto exato">
       <svg width="48" height="54" viewBox="0 0 48 54" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(0 8px 16px rgba(0,0,0,0.72)) drop-shadow(0 0 14px ${glow});">
         <circle cx="24" cy="21" r="19" fill="none" stroke="${fill}" stroke-width="1.25" stroke-dasharray="3 3" stroke-opacity="0.85" />
         <path d="M24 5.5C15.44 5.5 8.5 12.44 8.5 21c0 10.45 12.78 23.56 14.56 25.32a1.35 1.35 0 0 0 1.88 0C26.72 44.56 39.5 31.45 39.5 21c0-8.56-6.94-15.5-15.5-15.5Z" fill="${fill}" stroke="${ring}" stroke-width="1.7"/>

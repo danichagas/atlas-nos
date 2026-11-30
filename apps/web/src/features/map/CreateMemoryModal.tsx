@@ -1,9 +1,9 @@
 import type L from 'leaflet';
-import { Crosshair, ImagePlus, Loader2, Lock, MapPin, Maximize2, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { Crosshair, ImagePlus, Loader2, Lock, MapPin, Minus, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import { ApiError, apiRequest, uploadFileToPresignedUrl } from '../../lib/api.ts';
-import { type GeocodedPlace, reverseGeocodePlace, searchPlaces } from '../../lib/geocoding.ts';
+import { formatDistance, type GeocodedPlace, reverseGeocodePlace, searchPlaces } from '../../lib/geocoding.ts';
 import type {
   AllowedMediaMimeType,
   CreateMemoryPayload,
@@ -17,15 +17,16 @@ import { createDraftCreationPinIcon } from './map-pins.ts';
 const ALLOWED_TYPES: readonly AllowedMediaMimeType[] = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB
 const RADIUS_PRESETS = [50, 150, 300, 1000] as const;
-const SEARCH_DEBOUNCE_MS = 600;
+const SEARCH_DEBOUNCE_MS = 500;
 const MINI_MAP_TILE_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
 
 interface CreateMemoryModalProps {
   isOpen: boolean;
   isAdjustingOnFullMap: boolean;
   coords: { lat: number; lng: number };
+  mapCenter: { lat: number; lng: number };
   type: MemoryType;
-  reverseLookupSeq: number;
+  reverseLookupRequest: { seq: number; overwrite: boolean };
   userCoords?: UserCoordinates | null;
   isLocatingUser?: boolean;
   onTypeChange: (nextType: MemoryType) => void;
@@ -46,24 +47,30 @@ function todayIsoDate(): string {
 function MiniMapSync({
   lat,
   lng,
+  mapRef,
   onPickPoint,
 }: {
   lat: number;
   lng: number;
+  mapRef: React.RefObject<L.Map | null>;
   onPickPoint: (lat: number, lng: number) => void;
 }) {
   const map = useMap();
 
   useEffect(() => {
+    mapRef.current = map;
     const timer = window.setTimeout(() => {
       map.invalidateSize();
     }, 180);
-    return () => window.clearTimeout(timer);
-  }, [map]);
+    return () => {
+      window.clearTimeout(timer);
+      mapRef.current = null;
+    };
+  }, [map, mapRef]);
 
   useEffect(() => {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-    map.setView([lat, lng], Math.max(map.getZoom(), 18), { animate: true });
+    map.panTo([lat, lng], { animate: true });
   }, [map, lat, lng]);
 
   useMapEvents({
@@ -79,8 +86,9 @@ export function CreateMemoryModal({
   isOpen,
   isAdjustingOnFullMap,
   coords,
+  mapCenter,
   type,
-  reverseLookupSeq,
+  reverseLookupRequest,
   userCoords = null,
   isLocatingUser = false,
   onTypeChange,
@@ -101,7 +109,7 @@ export function CreateMemoryModal({
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeResults, setPlaceResults] = useState<GeocodedPlace[]>([]);
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
-  const [hasSearchedEmpty, setHasSearchedEmpty] = useState(false);
+  const [hasCompletedSearch, setHasCompletedSearch] = useState(false);
 
   const [unlockAtLocal, setUnlockAtLocal] = useState('');
   const [unlockRadius, setUnlockRadius] = useState<string>('150');
@@ -112,12 +120,18 @@ export function CreateMemoryModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const miniMapInstanceRef = useRef<L.Map | null>(null);
   const userEditedPlaceRef = useRef(false);
   const placeNameRef = useRef(placeName);
   const coordsRef = useRef(coords);
   const searchTimerRef = useRef<number | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const reverseAbortRef = useRef<AbortController | null>(null);
+
+  const referencePoint = useMemo(
+    () => (userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : { lat: mapCenter.lat, lng: mapCenter.lng }),
+    [userCoords, mapCenter.lat, mapCenter.lng],
+  );
 
   useEffect(() => {
     placeNameRef.current = placeName;
@@ -145,18 +159,22 @@ export function CreateMemoryModal({
     };
   }, []);
 
-  // Geocodificação reversa sob demanda ao abrir o modal ou concluir o ajuste no mapa em tela cheia
+  // Geocodificação reversa sob demanda ao abrir o modal ou confirmar o ajuste no mapa em tela cheia
+  // (também popula automaticamente o cache de cidade + UF para a busca local-first)
   useEffect(() => {
-    if (!isOpen || reverseLookupSeq === 0) return;
+    if (!isOpen || reverseLookupRequest.seq === 0) return;
 
     reverseAbortRef.current?.abort();
     const controller = new AbortController();
     reverseAbortRef.current = controller;
 
     const target = coordsRef.current;
+    const shouldOverwrite = reverseLookupRequest.overwrite;
+
     void reverseGeocodePlace(target.lat, target.lng, controller.signal).then((suggested) => {
       if (controller.signal.aborted || !suggested) return;
-      if (!userEditedPlaceRef.current || !placeNameRef.current.trim()) {
+      if (shouldOverwrite || !userEditedPlaceRef.current || !placeNameRef.current.trim()) {
+        userEditedPlaceRef.current = false;
         setPlaceName(suggested);
       }
     });
@@ -164,7 +182,7 @@ export function CreateMemoryModal({
     return () => {
       controller.abort();
     };
-  }, [isOpen, reverseLookupSeq]);
+  }, [isOpen, reverseLookupRequest.seq, reverseLookupRequest.overwrite]);
 
   if (!isOpen || isAdjustingOnFullMap) return null;
 
@@ -177,6 +195,14 @@ export function CreateMemoryModal({
       searchAbortRef.current.abort();
       searchAbortRef.current = null;
     }
+  }
+
+  function clearSearchDropdown() {
+    cancelPendingPlaceSearch();
+    setPlaceQuery('');
+    setPlaceResults([]);
+    setIsSearchingPlaces(false);
+    setHasCompletedSearch(false);
   }
 
   function runReverseLookupOnDemand(targetLat: number, targetLng: number, overwriteUserText: boolean) {
@@ -225,7 +251,7 @@ export function CreateMemoryModal({
 
   function handlePlaceQueryChange(nextValue: string) {
     setPlaceQuery(nextValue);
-    setHasSearchedEmpty(false);
+    setHasCompletedSearch(false);
     cancelPendingPlaceSearch();
 
     if (nextValue.trim().length < 2) {
@@ -235,7 +261,6 @@ export function CreateMemoryModal({
     }
 
     setIsSearchingPlaces(true);
-    const proximity = userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : coords;
 
     searchTimerRef.current = window.setTimeout(() => {
       const controller = new AbortController();
@@ -243,25 +268,22 @@ export function CreateMemoryModal({
 
       void searchPlaces(nextValue, {
         signal: controller.signal,
-        proximity,
+        reference: referencePoint,
       }).then((items) => {
         if (controller.signal.aborted) return;
         setPlaceResults(items);
         setIsSearchingPlaces(false);
-        setHasSearchedEmpty(items.length === 0);
+        setHasCompletedSearch(true);
       });
     }, SEARCH_DEBOUNCE_MS);
   }
 
   function handleSelectPlaceResult(place: GeocodedPlace) {
-    cancelPendingPlaceSearch();
+    clearSearchDropdown();
     reverseAbortRef.current?.abort();
     setIsSuggestingPlace(false);
     userEditedPlaceRef.current = true;
     setPlaceName(place.primaryName);
-    setPlaceQuery('');
-    setPlaceResults([]);
-    setHasSearchedEmpty(false);
     onCoordsChange(place.lat, place.lng);
     onPreviewLocation?.(place.lat, place.lng);
   }
@@ -269,7 +291,13 @@ export function CreateMemoryModal({
   function handleMiniMapPinAdjusted(nextLat: number, nextLng: number) {
     onCoordsChange(nextLat, nextLng);
     onPreviewLocation?.(nextLat, nextLng);
-    runReverseLookupOnDemand(nextLat, nextLng, false);
+    // Ao clicar ou arrastar no minimapa, atualiza o campo de endereço/local imediatamente
+    runReverseLookupOnDemand(nextLat, nextLng, true);
+  }
+
+  function handleTriggerFullMapAdjust() {
+    clearSearchDropdown();
+    onEnterFullMapAdjust();
   }
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -300,14 +328,11 @@ export function CreateMemoryModal({
   }
 
   function resetForm() {
-    cancelPendingPlaceSearch();
+    clearSearchDropdown();
     reverseAbortRef.current?.abort();
     userEditedPlaceRef.current = false;
     setTitle('');
     setPlaceName('');
-    setPlaceQuery('');
-    setPlaceResults([]);
-    setHasSearchedEmpty(false);
     setContent('');
     setMemoryDate(todayIsoDate());
     setUnlockAtLocal('');
@@ -404,6 +429,8 @@ export function CreateMemoryModal({
 
   const busyLocating = checkingInGps || isLocatingUser;
   const accuracyBadge = userCoords ? `±${userCoords.accuracy}m` : busyLocating ? 'GPS…' : null;
+  const showDropdown =
+    placeResults.length > 0 || (hasCompletedSearch && !isSearchingPlaces && placeQuery.trim().length >= 2);
 
   return (
     <div
@@ -421,7 +448,7 @@ export function CreateMemoryModal({
             type="button"
             onClick={onClose}
             aria-label="Fechar janela"
-            className="flex size-8 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-100"
+            className="flex size-8 cursor-pointer items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/70 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
           >
             <X className="size-4" />
           </button>
@@ -432,10 +459,10 @@ export function CreateMemoryModal({
             <button
               type="button"
               onClick={() => onTypeChange('MEMORY')}
-              className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
+              className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
                 type === 'MEMORY'
                   ? 'bg-rose-400/15 text-rose-300 ring-1 ring-rose-400/40'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
               }`}
             >
               <Sparkles className="size-3.5" />
@@ -444,10 +471,10 @@ export function CreateMemoryModal({
             <button
               type="button"
               onClick={() => onTypeChange('CAPSULE')}
-              className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
+              className={`flex cursor-pointer items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
                 type === 'CAPSULE'
                   ? 'bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/40'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  : 'text-zinc-400 hover:bg-zinc-900/70 hover:text-zinc-200'
               }`}
             >
               <Lock className="size-3.5" />
@@ -455,13 +482,13 @@ export function CreateMemoryModal({
             </button>
           </div>
 
-          {/* Bloco Check-in no Local Atual + Autocomplete + Ajuste Fino por Arraste */}
+          {/* Estágio de Localização: Check-in + Busca Local-First + Minimapa h-48 + Barra "Ajustar no mapa" */}
           <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/70 p-3.5">
             <button
               type="button"
               disabled={busyLocating && !userCoords}
               onClick={handleUseCurrentLocation}
-              className="flex w-full items-center justify-between gap-3 rounded-xl border border-sky-400/30 bg-sky-400/[0.09] px-3.5 py-2.5 text-left transition hover:border-sky-400/50 hover:bg-sky-400/[0.15] disabled:opacity-60"
+              className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-sky-400/30 bg-sky-400/[0.09] px-3.5 py-2.5 text-left transition hover:border-sky-400/55 hover:bg-sky-400/[0.15] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 {busyLocating ? (
@@ -492,74 +519,103 @@ export function CreateMemoryModal({
               )}
             </button>
 
-            {/* Busca rápida de local (Autocomplete com debounce de 600ms) */}
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-zinc-500" />
-              <input
-                type="text"
-                value={placeQuery}
-                onChange={(e) => handlePlaceQueryChange(e.target.value)}
-                placeholder="Buscar restaurante, estabelecimento ou endereço…"
-                aria-label="Buscar restaurante ou endereço"
-                className="w-full rounded-xl border border-zinc-800 bg-zinc-900/95 py-2 pr-8 pl-8.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
-              />
-              {isSearchingPlaces && (
-                <Loader2 className="absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 animate-spin text-zinc-400" />
-              )}
-              {!isSearchingPlaces && placeQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    cancelPendingPlaceSearch();
-                    setPlaceQuery('');
-                    setPlaceResults([]);
-                    setHasSearchedEmpty(false);
-                  }}
-                  aria-label="Limpar busca"
-                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
-                >
-                  <X className="size-3.5" />
-                </button>
+            {/* Busca rápida de local priorizando a cidade e proximidade do usuário */}
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-zinc-500" />
+                <input
+                  type="text"
+                  value={placeQuery}
+                  onChange={(e) => handlePlaceQueryChange(e.target.value)}
+                  placeholder="Buscar restaurante, estabelecimento ou endereço..."
+                  aria-label="Buscar restaurante, estabelecimento ou endereço"
+                  className="w-full rounded-xl border border-zinc-700/80 bg-zinc-900/95 py-2.5 pr-8 pl-9 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
+                />
+                {isSearchingPlaces && (
+                  <Loader2 className="absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 animate-spin text-zinc-400" />
+                )}
+                {!isSearchingPlaces && placeQuery && (
+                  <button
+                    type="button"
+                    onClick={clearSearchDropdown}
+                    aria-label="Limpar busca"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {showDropdown && (
+                <div className="overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-950 shadow-xl">
+                  {placeResults.length > 0 && (
+                    <ul className="max-h-48 divide-y divide-zinc-800/80 overflow-y-auto">
+                      {placeResults.map((place) => {
+                        const distanceLabel = place.distanceMeters !== null ? formatDistance(place.distanceMeters) : '';
+                        return (
+                          <li key={place.id}>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectPlaceResult(place)}
+                              className="group flex w-full cursor-pointer items-start justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-zinc-800/85"
+                            >
+                              <span className="flex min-w-0 items-start gap-2.5">
+                                <MapPin
+                                  className={`mt-0.5 size-3.5 shrink-0 transition ${
+                                    type === 'CAPSULE'
+                                      ? 'text-amber-400 group-hover:text-amber-300'
+                                      : 'text-rose-400 group-hover:text-rose-300'
+                                  }`}
+                                />
+                                <span className="min-w-0">
+                                  <span className="block truncate text-xs font-semibold text-zinc-100 group-hover:text-white">
+                                    {place.primaryName}
+                                  </span>
+                                  {place.secondaryText && (
+                                    <span className="mt-0.5 block truncate text-[11px] text-zinc-400 group-hover:text-zinc-300">
+                                      {place.secondaryText}
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+
+                              {distanceLabel && (
+                                <span className="mt-0.5 shrink-0 rounded-md border border-zinc-800 bg-zinc-900/90 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300 group-hover:border-zinc-700 group-hover:text-zinc-100">
+                                  {distanceLabel}
+                                </span>
+                              )}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleTriggerFullMapAdjust}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 border-t border-zinc-800/90 bg-zinc-900/75 px-3.5 py-2.5 text-left text-[11px] text-zinc-300 transition hover:bg-zinc-800/90 hover:text-zinc-100"
+                  >
+                    <span>
+                      Não encontrou? Clique em{' '}
+                      <strong className="font-semibold text-zinc-100">&apos;Ajustar no mapa&apos;</strong> para marcar o
+                      ponto exato.
+                    </span>
+                    <Crosshair className="size-3.5 shrink-0 text-zinc-300" />
+                  </button>
+                </div>
               )}
             </div>
 
-            {placeResults.length > 0 && (
-              <ul className="max-h-40 divide-y divide-zinc-800/80 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/95">
-                {placeResults.map((place) => (
-                  <li key={place.id}>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectPlaceResult(place)}
-                      className="flex w-full items-start gap-2 px-3 py-2 text-left transition hover:bg-zinc-900"
-                    >
-                      <MapPin className="mt-0.5 size-3.5 shrink-0 text-rose-400" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs font-medium text-zinc-100">{place.primaryName}</span>
-                        {place.secondaryText && (
-                          <span className="block truncate text-[11px] text-zinc-400">{place.secondaryText}</span>
-                        )}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {hasSearchedEmpty && !isSearchingPlaces && (
-              <p className="text-[11px] text-zinc-500">
-                Nenhum ponto listado para essa busca — você pode digitar o nome do lugar abaixo ou arrastar o pin.
-              </p>
-            )}
-
-            {/* Mini-mapa com Pin Arrastável para ajuste fino de poucos metros */}
-            <div className="overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900">
-              <div className="relative h-36 w-full">
+            {/* Minimapa h-48 com clique direto, pin arrastável, controles de zoom e barra dedicada de alto contraste */}
+            <div className="overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900 shadow-inner">
+              <div className="relative h-48 w-full">
                 <MapContainer
                   center={[coords.lat, coords.lng]}
                   zoom={18}
                   zoomControl={false}
                   attributionControl={false}
-                  className="h-full w-full"
+                  className="h-full w-full cursor-crosshair"
                 >
                   <TileLayer
                     url={MINI_MAP_TILE_URL}
@@ -570,6 +626,7 @@ export function CreateMemoryModal({
                   <MiniMapSync
                     lat={coords.lat}
                     lng={coords.lng}
+                    mapRef={miniMapInstanceRef}
                     onPickPoint={(pickedLat, pickedLng) => handleMiniMapPinAdjusted(pickedLat, pickedLng)}
                   />
                   <Marker
@@ -586,21 +643,47 @@ export function CreateMemoryModal({
                   />
                 </MapContainer>
 
-                <button
-                  type="button"
-                  onClick={onEnterFullMapAdjust}
-                  className="atlas-glass-subtle absolute top-2 right-2 z-[500] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                {/* Controles discretos de zoom (+ e -) com cursor-pointer */}
+                <div
+                  className="absolute top-2.5 right-2.5 z-[500] flex flex-col overflow-hidden rounded-xl border border-zinc-700/90 bg-zinc-950/90 shadow-md backdrop-blur-md"
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  <Maximize2 className="size-3 text-rose-300" />
-                  Ajustar no mapa
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => miniMapInstanceRef.current?.zoomIn()}
+                    aria-label="Aproximar minimapa"
+                    className="flex size-7 cursor-pointer items-center justify-center border-b border-zinc-800 text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+                  >
+                    <Plus className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => miniMapInstanceRef.current?.zoomOut()}
+                    aria-label="Afastar minimapa"
+                    className="flex size-7 cursor-pointer items-center justify-center text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+                  >
+                    <Minus className="size-3.5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-950/90 px-3 py-1.5 text-[11px] text-zinc-400">
-                <span>Arraste o pin para ajustar o ponto exato</span>
-                <span className="font-mono text-zinc-300">
-                  {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
-                </span>
+              {/* Barra inferior dedicada com coordenadas e botão "Ajustar no mapa" de alto contraste */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-700/80 bg-zinc-950 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-zinc-300">Clique no mapa ou arraste o pin</p>
+                  <p className="font-mono text-[11px] text-zinc-400">
+                    {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleTriggerFullMapAdjust}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 shadow-lg shadow-black/40 transition duration-150 hover:scale-[1.02] hover:bg-white active:scale-[0.98]"
+                >
+                  <Crosshair className={`size-3.5 ${type === 'CAPSULE' ? 'text-amber-600' : 'text-rose-600'}`} />
+                  Ajustar no mapa
+                </button>
               </div>
             </div>
           </div>
@@ -700,7 +783,7 @@ export function CreateMemoryModal({
                     key={preset}
                     type="button"
                     onClick={() => setUnlockRadius(String(preset))}
-                    className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                    className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
                       unlockRadius === String(preset)
                         ? 'border-amber-400/50 bg-amber-400/15 text-amber-200'
                         : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
@@ -712,7 +795,7 @@ export function CreateMemoryModal({
                 <button
                   type="button"
                   onClick={() => setUnlockRadius('')}
-                  className="rounded-md border border-zinc-800 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-500 hover:text-zinc-300"
+                  className="cursor-pointer rounded-md border border-zinc-800 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-500 transition hover:text-zinc-300"
                 >
                   Sem raio
                 </button>
@@ -752,7 +835,7 @@ export function CreateMemoryModal({
                   type="button"
                   disabled={submitting}
                   onClick={clearSelectedFile}
-                  className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950/85 px-2.5 py-1 text-xs text-zinc-200 backdrop-blur-md hover:bg-zinc-900"
+                  className="absolute top-2 right-2 inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950/85 px-2.5 py-1 text-xs text-zinc-200 backdrop-blur-md transition hover:bg-zinc-900 disabled:cursor-not-allowed"
                 >
                   <Trash2 className="size-3.5 text-rose-400" />
                   Remover
@@ -801,14 +884,14 @@ export function CreateMemoryModal({
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="rounded-xl border border-zinc-800 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+              className="cursor-pointer rounded-xl border border-zinc-800 px-4 py-2 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 disabled:cursor-not-allowed"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-zinc-950 transition disabled:opacity-60 ${
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-zinc-950 transition duration-150 hover:scale-[1.01] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${
                 type === 'CAPSULE'
                   ? 'bg-amber-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_0_20px_rgba(251,191,36,0.28)] hover:bg-amber-300'
                   : 'bg-rose-400 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_0_20px_rgba(251,113,133,0.28)] hover:bg-rose-300'

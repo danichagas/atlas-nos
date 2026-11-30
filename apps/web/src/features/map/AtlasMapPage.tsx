@@ -216,13 +216,17 @@ export function AtlasMapPage() {
   // Estado controlado da criação de memória / cápsula e ajuste fino do pin no mapa
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createSessionSeq, setCreateSessionSeq] = useState(0);
-  const [reverseLookupSeq, setReverseLookupSeq] = useState(0);
+  const [reverseLookupRequest, setReverseLookupRequest] = useState<{ seq: number; overwrite: boolean }>({
+    seq: 0,
+    overwrite: false,
+  });
   const [draftType, setDraftType] = useState<MemoryType>('MEMORY');
   const [adjustingPinOnMap, setAdjustingPinOnMap] = useState(false);
   const [draftCoords, setDraftCoords] = useState<{ lat: number; lng: number }>({
     lat: BRAZIL_NEUTRAL_CENTER[0],
     lng: BRAZIL_NEUTRAL_CENTER[1],
   });
+  const coordsBeforeAdjustRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const userLocation = useUserLocation({
     enabled: Boolean(isAuthenticated && user?.coupleId),
@@ -283,7 +287,7 @@ export function AtlasMapPage() {
     setDraftCoords({ lat, lng });
     setDraftType(preferredType);
     setCreateSessionSeq((prev) => prev + 1);
-    setReverseLookupSeq((prev) => prev + 1);
+    setReverseLookupRequest((prev) => ({ seq: prev.seq + 1, overwrite: false }));
     setAdjustingPinOnMap(false);
     setCreateModalOpen(true);
   }, []);
@@ -480,20 +484,44 @@ export function AtlasMapPage() {
       {/* Barra flutuante de ajuste fino do pin de criação no mapa em tela cheia (preserva os dados do modal) */}
       {createModalOpen && adjustingPinOnMap && (
         <div className="pointer-events-none fixed inset-x-0 top-20 z-[940] flex justify-center px-4">
-          <div className="atlas-glass animate-vault-reveal pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl border-rose-400/35 px-4 py-2.5 text-xs text-zinc-100">
-            <Crosshair className="size-4 shrink-0 text-rose-400" />
-            <span>Arraste o pin (ou clique no mapa) para cravar a mesa ou entrada exata</span>
-            <button
-              type="button"
-              onClick={() => {
-                setAdjustingPinOnMap(false);
-                setReverseLookupSeq((prev) => prev + 1);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-rose-300"
-            >
-              <Check className="size-3.5" />
-              Confirmar ponto
-            </button>
+          <div className="atlas-glass animate-vault-reveal pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl border-zinc-700/90 px-4 py-3 text-xs text-zinc-100 shadow-2xl">
+            <div className="flex items-center gap-2.5">
+              <Crosshair
+                className={`size-4 shrink-0 ${draftType === 'CAPSULE' ? 'text-amber-400' : 'text-rose-400'}`}
+              />
+              <div>
+                <p className="font-medium text-zinc-100">Clique no ponto exato ou arraste o pin no mapa</p>
+                <p className="font-mono text-[11px] text-zinc-400">
+                  {draftCoords.lat.toFixed(5)}, {draftCoords.lng.toFixed(5)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (coordsBeforeAdjustRef.current) {
+                    setDraftCoords(coordsBeforeAdjustRef.current);
+                  }
+                  setAdjustingPinOnMap(false);
+                }}
+                className="cursor-pointer rounded-xl border border-zinc-700 bg-zinc-900/90 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdjustingPinOnMap(false);
+                  setReverseLookupRequest((prev) => ({ seq: prev.seq + 1, overwrite: true }));
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-md transition hover:scale-[1.02] hover:bg-white active:scale-[0.98]"
+              >
+                <Check className="size-3.5 text-emerald-600" />
+                Confirmar este ponto
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -799,8 +827,9 @@ export function AtlasMapPage() {
         isOpen={createModalOpen}
         isAdjustingOnFullMap={adjustingPinOnMap}
         coords={draftCoords}
+        mapCenter={mapCenter}
         type={draftType}
-        reverseLookupSeq={reverseLookupSeq}
+        reverseLookupRequest={reverseLookupRequest}
         userCoords={userLocation.coords}
         isLocatingUser={userLocation.isLocating || userLocation.isRefining}
         onTypeChange={setDraftType}
@@ -812,6 +841,7 @@ export function AtlasMapPage() {
           triggerFly(lat, lng, 18, 0.9);
         }}
         onEnterFullMapAdjust={() => {
+          coordsBeforeAdjustRef.current = { ...draftCoords };
           setAdjustingPinOnMap(true);
           triggerFly(draftCoords.lat, draftCoords.lng, Math.max(zoomLevel, 18), 0.7);
         }}
