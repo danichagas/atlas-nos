@@ -32,4 +32,21 @@ describe('validateEnv', () => {
   it('rejeita URLs com protocolo incorreto', () => {
     expect(() => validateEnv({ ...validEnv, RABBITMQ_URL: 'http://localhost' })).toThrow(/RABBITMQ_URL/);
   });
+
+  it('rejeita wildcard "*" ou protocolo inválido em CORS_ORIGINS', () => {
+    expect(() => validateEnv({ ...validEnv, CORS_ORIGINS: '*' })).toThrow(/wildcard "\*"/);
+    expect(() => validateEnv({ ...validEnv, CORS_ORIGINS: 'ftp://invalido.local' })).toThrow(
+      /CORS_ORIGINS contém origem com protocolo inválido/,
+    );
+  });
+
+  it('rejeita credenciais padrão locais quando NODE_ENV=production', () => {
+    expect(() =>
+      validateEnv({
+        ...validEnv,
+        NODE_ENV: 'production',
+        JWT_SECRET: 'super-strong-production-jwt-secret-with-at-least-32-chars',
+      }),
+    ).toThrow(/padrão de desenvolvimento não pode ser usada em produção/);
+  });
 });

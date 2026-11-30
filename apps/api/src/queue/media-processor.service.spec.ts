@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { MediaStatus } from '../generated/prisma/enums.js';
+import { MediaStatus, MemoryType } from '../generated/prisma/enums.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { StorageService } from '../storage/storage.service.js';
 import { MediaProcessorService } from './media-processor.service.js';
@@ -70,5 +70,59 @@ describe('MediaProcessorService', () => {
         status: MediaStatus.PROCESSED,
       },
     });
+  });
+
+  it('não gera thumbnail pública enquanto a cápsula estiver trancada (isUnlocked = false)', async () => {
+    const putObjectBuffer = vi.fn();
+    const storage = {
+      extractCoupleFromOriginalKey: vi.fn().mockReturnValue({
+        coupleId,
+        fileUuid: '22222222-2222-4222-8222-222222222222',
+      }),
+      getObjectBuffer: vi.fn(),
+      putObjectBuffer,
+    } as unknown as StorageService;
+
+    const prisma = {
+      media: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: mediaId,
+          memory: {
+            coupleId,
+            type: MemoryType.CAPSULE,
+            isUnlocked: false,
+          },
+        }),
+      },
+    } as unknown as PrismaService;
+
+    const processor = new MediaProcessorService(prisma, storage);
+    const result = await processor.processMediaJob({ mediaId, originalKey });
+
+    expect(result).toBeNull();
+    expect(putObjectBuffer).not.toHaveBeenCalled();
+  });
+
+  it('rejeita arquivo corrompido ou com conteúdo não-imagem mesmo com extensão .png', async () => {
+    const storage = {
+      extractCoupleFromOriginalKey: vi.fn().mockReturnValue({
+        coupleId,
+        fileUuid: '22222222-2222-4222-8222-222222222222',
+      }),
+      getObjectBuffer: vi.fn().mockResolvedValue(Buffer.from('<html>not-an-image</html>', 'utf8')),
+      putObjectBuffer: vi.fn(),
+    } as unknown as StorageService;
+
+    const prisma = {
+      media: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: mediaId,
+          memory: { coupleId, type: MemoryType.MEMORY, isUnlocked: true },
+        }),
+      },
+    } as unknown as PrismaService;
+
+    const processor = new MediaProcessorService(prisma, storage);
+    await expect(processor.processMediaJob({ mediaId, originalKey })).rejects.toThrow();
   });
 });

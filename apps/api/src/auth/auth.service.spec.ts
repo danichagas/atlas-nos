@@ -1,4 +1,4 @@
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import sharp from 'sharp';
@@ -109,5 +109,26 @@ describe('AuthService', () => {
     expect(meta.format).toBe('webp');
     expect(meta.width).toBe(256);
     expect(meta.height).toBe(256);
+  });
+
+  it('rejeita avatar com conteúdo inválido (não-imagem) e remove arquivo suspeito do S3', async () => {
+    const deleteObjectQuietly = vi.fn().mockResolvedValue(undefined);
+    const fakeKey = `originals/avatars/${baseUser.id}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.png`;
+
+    const storage = {
+      parseAndAssertUserAvatarKey: vi.fn(),
+      getObjectBuffer: vi.fn().mockResolvedValue(Buffer.from('<script>alert(1)</script>', 'utf8')),
+      deleteObjectQuietly,
+    } as unknown as StorageService;
+
+    const prisma = {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ id: baseUser.id, avatarUrl: null }),
+      },
+    } as unknown as PrismaService;
+
+    const service = new AuthService(prisma, {} as JwtService, storage);
+    await expect(service.updateAvatar(baseUser.id, { fileKey: fakeKey })).rejects.toThrow(BadRequestException);
+    expect(deleteObjectQuietly).toHaveBeenCalledWith(fakeKey);
   });
 });

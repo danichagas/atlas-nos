@@ -289,4 +289,131 @@ describe('MemoriesService', () => {
 
     await expect(service.remove(user, memoryId)).rejects.toThrow(ForbiddenException);
   });
+
+  it('não publica thumbnail pública ao criar cápsula trancada e enfileira somente após desbloqueio', async () => {
+    const publishMediaProcessJob = vi.fn();
+    const fileKey = `originals/${coupleId}/55555555-5555-4555-8555-555555555555.jpg`;
+    const capsuleId = '77777777-7777-4777-8777-777777777777';
+    const mediaId = '88888888-8888-4888-8888-888888888888';
+
+    const tx = {
+      media: {
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn().mockResolvedValue({
+          id: mediaId,
+          memoryId: capsuleId,
+          originalKey: fileKey,
+          thumbnailKey: null,
+          mimeType: 'image/jpeg',
+          status: MediaStatus.PENDING,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+        }),
+      },
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: capsuleId,
+          coupleId,
+          authorId: user.id,
+          title: 'Cápsula Secreta',
+          content: 'Segredo guardado',
+          type: MemoryType.CAPSULE,
+          lat: -23.55,
+          lng: -46.63,
+          placeName: null,
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: new Date('2020-01-01T00:00:00.000Z'),
+          unlockRadiusMeters: 100,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+        },
+      ]),
+    };
+
+    const prisma = {
+      $transaction: vi.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: capsuleId,
+          coupleId,
+          authorId: user.id,
+          title: 'Cápsula Secreta',
+          content: 'Segredo guardado',
+          type: MemoryType.CAPSULE,
+          lat: -23.55,
+          lng: -46.63,
+          placeName: null,
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: new Date('2020-01-01T00:00:00.000Z'),
+          unlockRadiusMeters: 100,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          distanceMeters: 10,
+          withinRadius: true,
+        },
+      ]),
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      media: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: mediaId,
+            memoryId: capsuleId,
+            originalKey: fileKey,
+            thumbnailKey: null,
+            mimeType: 'image/jpeg',
+            status: MediaStatus.PENDING,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+      },
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, makeStorageMock(), {
+      publishMediaProcessJob,
+    } as unknown as QueueService);
+
+    const created = await service.create(user, {
+      title: 'Cápsula Secreta',
+      content: 'Segredo guardado',
+      type: MemoryType.CAPSULE,
+      lat: -23.55,
+      lng: -46.63,
+      memoryDate: '2026-06-12T00:00:00.000Z',
+      unlockRadiusMeters: 100,
+      media: [{ fileKey, mimeType: 'image/jpeg' }],
+    });
+
+    expect(created.content).toBeNull();
+    expect(created.media).toEqual([]);
+    expect(publishMediaProcessJob).not.toHaveBeenCalled();
+
+    await service.attemptUnlock(user, capsuleId, { currentLat: -23.55, currentLng: -46.63 });
+    expect(publishMediaProcessJob).toHaveBeenCalledWith({
+      mediaId,
+      originalKey: fileKey,
+    });
+  });
+
+  it('bloqueia reutilização ou duplicação de originalKey na criação de memória', async () => {
+    const fileKey = `originals/${coupleId}/55555555-5555-4555-8555-555555555555.jpg`;
+    const service = new MemoriesService({} as PrismaService, makeStorageMock(), {
+      publishMediaProcessJob: vi.fn(),
+    } as unknown as QueueService);
+
+    await expect(
+      service.create(user, {
+        title: 'Duplicada',
+        content: 'Texto',
+        type: MemoryType.MEMORY,
+        lat: -23.55,
+        lng: -46.63,
+        memoryDate: '2026-06-12T00:00:00.000Z',
+        media: [
+          { fileKey, mimeType: 'image/jpeg' },
+          { fileKey, mimeType: 'image/jpeg' },
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

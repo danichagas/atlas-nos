@@ -55,4 +55,52 @@ describe('StorageService', () => {
     expect(() => service.parseAndAssertCoupleOriginalKey(coupleId, '../hack.exe')).toThrow(BadRequestException);
     service.onModuleDestroy();
   });
+
+  it('rejeita solicitação de Presigned URL quando fileSize excede o limite permitido', async () => {
+    const service = new StorageService(makeConfig());
+
+    await expect(
+      service.createPresignedUploadUrl(coupleId, {
+        filename: 'enorme.jpg',
+        mimeType: 'image/jpeg',
+        fileSize: 11 * 1024 * 1024,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.createAvatarPresignedUploadUrl('11111111-1111-4111-8111-111111111111', {
+        filename: 'avatar-enorme.png',
+        mimeType: 'image/png',
+        fileSize: 6 * 1024 * 1024,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    service.onModuleDestroy();
+  });
+
+  it('aborta leitura S3 em getObjectBuffer quando ContentLength ou stream ultrapassa maxBytes', async () => {
+    const service = new StorageService(makeConfig());
+    const destroyMock = vi.fn();
+
+    vi.spyOn((service as unknown as { s3: { send: () => Promise<unknown> } }).s3, 'send')
+      .mockResolvedValueOnce({
+        ContentLength: 2048,
+        Body: { destroy: destroyMock },
+      })
+      .mockResolvedValueOnce({
+        Body: {
+          destroy: destroyMock,
+          async *[Symbol.asyncIterator]() {
+            yield Buffer.alloc(600);
+            yield Buffer.alloc(600);
+          },
+        },
+      });
+
+    await expect(service.getObjectBuffer(`originals/${coupleId}/a.jpg`, 1024)).rejects.toThrow(BadRequestException);
+    await expect(service.getObjectBuffer(`originals/${coupleId}/b.jpg`, 1024)).rejects.toThrow(BadRequestException);
+    expect(destroyMock).toHaveBeenCalledTimes(2);
+
+    service.onModuleDestroy();
+  });
 });
