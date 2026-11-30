@@ -1,6 +1,7 @@
-import { Crosshair, ImagePlus, Loader2, Lock, Sparkles, Trash2, X } from 'lucide-react';
-import { type ChangeEvent, type FormEvent, useEffect, useState } from 'react';
+import { Crosshair, ImagePlus, Loader2, LocateFixed, Lock, MapPin, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { ApiError, apiRequest, uploadFileToPresignedUrl } from '../../lib/api.ts';
+import { type GeocodedPlace, searchPlaces } from '../../lib/geocoding.ts';
 import type {
   AllowedMediaMimeType,
   CreateMemoryPayload,
@@ -8,14 +9,20 @@ import type {
   MemoryType,
   PresignedUrlResponse,
 } from '../../types/api.ts';
+import type { UserCoordinates } from '../gps/useUserLocation.ts';
 
 const ALLOWED_TYPES: readonly AllowedMediaMimeType[] = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB
 const RADIUS_PRESETS = [50, 150, 300, 1000] as const;
 
 interface CreateMemoryModalProps {
   isOpen: boolean;
   initialCoords: { lat: number; lng: number };
   initialType?: MemoryType;
+  userCoords?: UserCoordinates | null;
+  isLocatingUser?: boolean;
+  onRequestFreshGps?: (onSuccess: (coords: UserCoordinates) => void, onFailure: (message: string) => void) => void;
+  onPreviewLocation?: (lat: number, lng: number) => void;
   onClose: () => void;
   onRequestPickOnMap: () => void;
   onCreated: (created: MemoryItem) => void;
@@ -31,6 +38,10 @@ export function CreateMemoryModal({
   isOpen,
   initialCoords,
   initialType = 'MEMORY',
+  userCoords = null,
+  isLocatingUser = false,
+  onRequestFreshGps,
+  onPreviewLocation,
   onClose,
   onRequestPickOnMap,
   onCreated,
@@ -42,6 +53,13 @@ export function CreateMemoryModal({
   const [content, setContent] = useState('');
   const [lat, setLat] = useState(() => initialCoords.lat.toFixed(6));
   const [lng, setLng] = useState(() => initialCoords.lng.toFixed(6));
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(() => userCoords?.accuracyMeters ?? null);
+  const [locatingInModal, setLocatingInModal] = useState(false);
+
+  const [placeQuery, setPlaceQuery] = useState('');
+  const [placeResults, setPlaceResults] = useState<GeocodedPlace[]>([]);
+  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
+  const [placeSearchError, setPlaceSearchError] = useState<string | null>(null);
 
   const [unlockAtLocal, setUnlockAtLocal] = useState('');
   const [unlockRadius, setUnlockRadius] = useState<string>('150');
@@ -52,13 +70,109 @@ export function CreateMemoryModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const searchTimerRef = useRef<number | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current !== null) {
+        window.clearTimeout(searchTimerRef.current);
+      }
+      searchAbortRef.current?.abort();
+    };
+  }, []);
+
   if (!isOpen) return null;
+
+  function cancelPendingPlaceSearch() {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+  }
+
+  function handlePlaceQueryChange(nextValue: string) {
+    setPlaceQuery(nextValue);
+    setPlaceSearchError(null);
+    cancelPendingPlaceSearch();
+
+    if (nextValue.trim().length < 2) {
+      setPlaceResults([]);
+      setIsSearchingPlaces(false);
+      return;
+    }
+
+    setIsSearchingPlaces(true);
+    const proximity = userCoords
+      ? { lat: userCoords.lat, lng: userCoords.lng }
+      : { lat: Number(lat) || initialCoords.lat, lng: Number(lng) || initialCoords.lng };
+
+    searchTimerRef.current = window.setTimeout(() => {
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
+      void searchPlaces(nextValue, {
+        signal: controller.signal,
+        proximity,
+      })
+        .then((items) => {
+          if (controller.signal.aborted) return;
+          setPlaceResults(items);
+          setIsSearchingPlaces(false);
+          if (items.length === 0) {
+            setPlaceSearchError('Nenhum estabelecimento ou endereço encontrado para essa busca.');
+          }
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          setIsSearchingPlaces(false);
+          setPlaceResults([]);
+          setPlaceSearchError(err instanceof Error ? err.message : 'Não foi possível buscar locais neste momento.');
+        });
+    }, 350);
+  }
+
+  function handleSelectPlaceResult(place: GeocodedPlace) {
+    cancelPendingPlaceSearch();
+    setLat(place.lat.toFixed(6));
+    setLng(place.lng.toFixed(6));
+    setPlaceName(place.primaryName);
+    setPlaceQuery('');
+    setPlaceResults([]);
+    setPlaceSearchError(null);
+    setGpsAccuracyMeters(null);
+    onPreviewLocation?.(place.lat, place.lng);
+  }
+
+  function handleUseExactGps() {
+    if (!onRequestFreshGps) return;
+    setError(null);
+    setLocatingInModal(true);
+
+    onRequestFreshGps(
+      (resolved) => {
+        setLocatingInModal(false);
+        setLat(resolved.lat.toFixed(6));
+        setLng(resolved.lng.toFixed(6));
+        setGpsAccuracyMeters(resolved.accuracyMeters);
+        onPreviewLocation?.(resolved.lat, resolved.lng);
+      },
+      (message) => {
+        setLocatingInModal(false);
+        setError(message);
+      },
+    );
+  }
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -66,6 +180,11 @@ export function CreateMemoryModal({
 
     if (!ALLOWED_TYPES.includes(file.type as AllowedMediaMimeType)) {
       setError('Escolha uma imagem nos formatos JPEG, PNG ou WebP.');
+      return;
+    }
+
+    if (file.size > MAX_MEDIA_BYTES) {
+      setError('A fotografia deve ter no máximo 10 MB.');
       return;
     }
 
@@ -83,8 +202,12 @@ export function CreateMemoryModal({
   }
 
   function resetForm() {
+    cancelPendingPlaceSearch();
     setTitle('');
     setPlaceName('');
+    setPlaceQuery('');
+    setPlaceResults([]);
+    setPlaceSearchError(null);
     setContent('');
     setMemoryDate(todayIsoDate());
     setUnlockAtLocal('');
@@ -128,6 +251,7 @@ export function CreateMemoryModal({
           body: {
             filename: selectedFile.name,
             mimeType: selectedFile.type as AllowedMediaMimeType,
+            fileSize: selectedFile.size,
           },
         });
 
@@ -179,6 +303,8 @@ export function CreateMemoryModal({
       setUploadProgress(null);
     }
   }
+
+  const busyLocating = locatingInModal || isLocatingUser;
 
   return (
     <div
@@ -241,9 +367,128 @@ export function CreateMemoryModal({
               maxLength={200}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={type === 'CAPSULE' ? 'Ex.: Leia quando voltarmos aqui' : 'Ex.: Aquele café na chuva'}
+              placeholder={type === 'CAPSULE' ? 'Ex.: Leia quando voltarmos aqui' : 'Ex.: Aquele jantar especial'}
               className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
             />
+          </div>
+
+          {/* Busca rápida de restaurante / estabelecimento / endereço exato + GPS de alta precisão */}
+          <div className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/65 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-zinc-300">Localização exata</span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {onRequestFreshGps && (
+                  <button
+                    type="button"
+                    disabled={busyLocating}
+                    onClick={handleUseExactGps}
+                    className="inline-flex items-center gap-1 font-medium text-sky-400 transition hover:text-sky-300 disabled:opacity-60"
+                  >
+                    {busyLocating ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <LocateFixed className="size-3.5" />
+                    )}
+                    Usar meu GPS exato
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onRequestPickOnMap}
+                  className="inline-flex items-center gap-1 font-medium text-rose-300 transition hover:text-rose-200"
+                >
+                  <Crosshair className="size-3.5" />
+                  Apontar no mapa
+                </button>
+              </div>
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={placeQuery}
+                onChange={(e) => handlePlaceQueryChange(e.target.value)}
+                placeholder="Buscar restaurante, café, praça ou endereço…"
+                aria-label="Buscar restaurante ou endereço"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900/95 py-2 pr-8 pl-8.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+              />
+              {isSearchingPlaces && (
+                <Loader2 className="absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 animate-spin text-zinc-400" />
+              )}
+              {!isSearchingPlaces && placeQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelPendingPlaceSearch();
+                    setPlaceQuery('');
+                    setPlaceResults([]);
+                    setPlaceSearchError(null);
+                  }}
+                  aria-label="Limpar busca de local"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+
+            {placeResults.length > 0 && (
+              <ul className="max-h-44 divide-y divide-zinc-800/80 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/95">
+                {placeResults.map((place) => (
+                  <li key={place.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectPlaceResult(place)}
+                      className="flex w-full items-start gap-2 px-3 py-2 text-left transition hover:bg-zinc-900"
+                    >
+                      <MapPin className="mt-0.5 size-3.5 shrink-0 text-rose-400" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium text-zinc-100">{place.primaryName}</span>
+                        {place.secondaryText && (
+                          <span className="block truncate text-[11px] text-zinc-400">{place.secondaryText}</span>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {placeSearchError && <p className="text-[11px] text-zinc-400">{placeSearchError}</p>}
+
+            {gpsAccuracyMeters !== null && (
+              <p className={`text-[11px] ${gpsAccuracyMeters <= 60 ? 'text-emerald-400' : 'text-amber-300/90'}`}>
+                {gpsAccuracyMeters <= 60
+                  ? `Sinal GPS preciso (±${gpsAccuracyMeters} m)`
+                  : `Sinal de rede aproximado (±${gpsAccuracyMeters} m) — digite o nome do local acima para cravar o endereço exato.`}
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                step="any"
+                aria-label="Latitude"
+                value={lat}
+                onChange={(e) => {
+                  setLat(e.target.value);
+                  setGpsAccuracyMeters(null);
+                }}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:outline-none"
+              />
+              <input
+                type="number"
+                step="any"
+                aria-label="Longitude"
+                value={lng}
+                onChange={(e) => {
+                  setLng(e.target.value);
+                  setGpsAccuracyMeters(null);
+                }}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -262,7 +507,7 @@ export function CreateMemoryModal({
             </div>
             <div>
               <label htmlFor="mem-place" className="mb-1 block text-xs font-medium text-zinc-300">
-                Lugar <span className="text-zinc-500">(opcional)</span>
+                Nome do lugar <span className="text-zinc-500">(opcional)</span>
               </label>
               <input
                 id="mem-place"
@@ -270,40 +515,8 @@ export function CreateMemoryModal({
                 maxLength={255}
                 value={placeName}
                 onChange={(e) => setPlaceName(e.target.value)}
-                placeholder="Ex.: Parque Ibirapuera"
+                placeholder="Ex.: Bistrô Parigi"
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-zinc-800/90 bg-zinc-950/65 p-3">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="text-zinc-400">Coordenadas exatas</span>
-              <button
-                type="button"
-                onClick={onRequestPickOnMap}
-                className="inline-flex items-center gap-1 font-medium text-rose-300 hover:text-rose-200"
-              >
-                <Crosshair className="size-3.5" />
-                Apontar no mapa
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                step="any"
-                aria-label="Latitude"
-                value={lat}
-                onChange={(e) => setLat(e.target.value)}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:outline-none"
-              />
-              <input
-                type="number"
-                step="any"
-                aria-label="Longitude"
-                value={lng}
-                onChange={(e) => setLng(e.target.value)}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:outline-none"
               />
             </div>
           </div>
@@ -374,6 +587,7 @@ export function CreateMemoryModal({
             <textarea
               id="mem-content"
               required
+              maxLength={10000}
               rows={4}
               value={content}
               onChange={(e) => setContent(e.target.value)}
@@ -388,7 +602,7 @@ export function CreateMemoryModal({
 
           <div>
             <span className="mb-1.5 block text-xs font-medium text-zinc-300">
-              Fotografia <span className="text-zinc-500">(JPEG, PNG ou WebP)</span>
+              Fotografia <span className="text-zinc-500">(JPEG, PNG ou WebP · máx. 10 MB)</span>
             </span>
 
             {previewUrl && selectedFile ? (
