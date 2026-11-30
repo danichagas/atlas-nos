@@ -46,9 +46,13 @@ export class CreateMemoryDto {
   @MaxLength(200)
   title!: string;
 
-  @ApiProperty({ example: 'O céu ficou completamente dourado enquanto caminhávamos pela orla.' })
+  @ApiProperty({
+    example: 'O céu ficou completamente dourado enquanto caminhávamos pela orla.',
+    maxLength: 10000,
+  })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(10_000)
   content!: string;
 
   @ApiProperty({ enum: MemoryType, example: MemoryType.MEMORY })

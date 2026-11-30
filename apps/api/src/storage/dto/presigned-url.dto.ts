@@ -1,7 +1,7 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsIn, IsNotEmpty, IsString, MaxLength } from 'class-validator';
-import { ALLOWED_MEDIA_MIME_TYPES, type AllowedMediaMimeType } from '../storage.constants.js';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { ALLOWED_MEDIA_MIME_TYPES, type AllowedMediaMimeType, MAX_MEDIA_FILE_BYTES } from '../storage.constants.js';
 
 export class CreatePresignedUrlDto {
   @ApiProperty({ example: 'sunset-beach.jpg', maxLength: 255 })
@@ -17,6 +17,18 @@ export class CreatePresignedUrlDto {
     message: 'mimeType deve ser um de: image/jpeg, image/png, image/webp',
   })
   mimeType!: AllowedMediaMimeType;
+
+  @ApiPropertyOptional({
+    example: 1_500_000,
+    minimum: 1,
+    maximum: MAX_MEDIA_FILE_BYTES,
+    description: 'Tamanho do arquivo em bytes (máx. 10 MB para memórias, 5 MB para avatar)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(MAX_MEDIA_FILE_BYTES, { message: 'O arquivo excede o tamanho máximo permitido de 10 MB' })
+  fileSize?: number;
 }
 
 export class PresignedUrlResponseDto {

@@ -1,4 +1,10 @@
-import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import sharp from 'sharp';
@@ -6,6 +12,7 @@ import type { AuthenticatedUser } from '../common/types/authenticated-user.type.
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreatePresignedUrlDto, PresignedUrlResponseDto } from '../storage/dto/presigned-url.dto.js';
+import { ALLOWED_SHARP_FORMATS, MAX_AVATAR_FILE_BYTES, MAX_IMAGE_INPUT_PIXELS } from '../storage/storage.constants.js';
 import { StorageService } from '../storage/storage.service.js';
 import type { AuthResponseDto, UserProfileDto } from './dto/auth-response.dto.js';
 import type { LoginDto } from './dto/login.dto.js';
@@ -104,12 +111,36 @@ export class AuthService {
       throw new NotFoundException('Usuário não encontrado');
     }
 
-    const originalBuffer = await this.storageService.getObjectBuffer(dto.fileKey);
-    const avatarWebpBuffer = await sharp(originalBuffer)
-      .rotate()
-      .resize(AVATAR_SIZE_PX, AVATAR_SIZE_PX, { fit: 'cover' })
-      .webp({ quality: 85 })
-      .toBuffer();
+    let originalBuffer: Buffer;
+    try {
+      originalBuffer = await this.storageService.getObjectBuffer(dto.fileKey, MAX_AVATAR_FILE_BYTES);
+    } catch (error) {
+      await this.storageService.deleteObjectQuietly(dto.fileKey);
+      throw error;
+    }
+
+    let avatarWebpBuffer: Buffer;
+    try {
+      const metadata = await sharp(originalBuffer, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).metadata();
+      if (
+        !metadata.format ||
+        !ALLOWED_SHARP_FORMATS.includes(metadata.format as (typeof ALLOWED_SHARP_FORMATS)[number])
+      ) {
+        throw new BadRequestException('O arquivo enviado não é uma imagem JPEG, PNG ou WebP válida');
+      }
+
+      avatarWebpBuffer = await sharp(originalBuffer, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS })
+        .rotate()
+        .resize(AVATAR_SIZE_PX, AVATAR_SIZE_PX, { fit: 'cover' })
+        .webp({ quality: 85 })
+        .toBuffer();
+    } catch (error) {
+      await this.storageService.deleteObjectQuietly(dto.fileKey);
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
+      throw new BadRequestException('O arquivo enviado não pôde ser processado como imagem válida');
+    }
 
     const publicKey = this.storageService.buildAvatarThumbnailKey(userId);
     await this.storageService.putObjectBuffer(publicKey, avatarWebpBuffer, 'image/webp');

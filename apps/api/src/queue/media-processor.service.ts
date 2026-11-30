@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import sharp from 'sharp';
-import { MediaStatus } from '../generated/prisma/enums.js';
+import { MediaStatus, MemoryType } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { ALLOWED_SHARP_FORMATS, MAX_IMAGE_INPUT_PIXELS, MAX_MEDIA_FILE_BYTES } from '../storage/storage.constants.js';
 import { StorageService } from '../storage/storage.service.js';
 import { type MediaProcessJobPayload, THUMBNAIL_WEBP_QUALITY, THUMBNAIL_WIDTH_PX } from './queue.constants.js';
 
@@ -21,7 +22,7 @@ export class MediaProcessorService {
       where: { id: payload.mediaId },
       include: {
         memory: {
-          select: { coupleId: true },
+          select: { coupleId: true, type: true, isUnlocked: true },
         },
       },
     });
@@ -37,9 +38,24 @@ export class MediaProcessorService {
       );
     }
 
-    const originalBuffer = await this.storageService.getObjectBuffer(payload.originalKey);
+    if (mediaRecord.memory.type === MemoryType.CAPSULE && mediaRecord.memory.isUnlocked === false) {
+      this.logger.log(
+        `Media ${payload.mediaId} pertence a cápsula ainda trancada; adiando geração de thumbnail pública.`,
+      );
+      return null;
+    }
 
-    const thumbnailBuffer = await sharp(originalBuffer)
+    const originalBuffer = await this.storageService.getObjectBuffer(payload.originalKey, MAX_MEDIA_FILE_BYTES);
+
+    const metadata = await sharp(originalBuffer, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS }).metadata();
+    if (
+      !metadata.format ||
+      !ALLOWED_SHARP_FORMATS.includes(metadata.format as (typeof ALLOWED_SHARP_FORMATS)[number])
+    ) {
+      throw new Error(`Formato de imagem inválido para media ${payload.mediaId}: ${String(metadata.format)}`);
+    }
+
+    const thumbnailBuffer = await sharp(originalBuffer, { limitInputPixels: MAX_IMAGE_INPUT_PIXELS })
       .rotate()
       .resize({ width: THUMBNAIL_WIDTH_PX, withoutEnlargement: true })
       .webp({ quality: THUMBNAIL_WEBP_QUALITY })

@@ -375,11 +375,11 @@ export function MemoryDrawer({
                           />
                         )}
 
-                        {currentMedia.originalUrl && (
+                        {currentMedia.originalUrl && /^https?:\/\//i.test(currentMedia.originalUrl) && (
                           <a
                             href={currentMedia.originalUrl}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             title="Abrir original em alta resolução"
                             className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-2.5 py-1 text-[11px] text-zinc-200 backdrop-blur-md transition hover:bg-zinc-900"
                           >

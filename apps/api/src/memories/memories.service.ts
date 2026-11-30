@@ -64,8 +64,14 @@ export class MemoriesService {
     }
 
     const mediaInputs = dto.media ?? [];
+    const seenKeys = new Set<string>();
     for (const item of mediaInputs) {
       this.storageService.parseAndAssertCoupleOriginalKey(coupleId, item.fileKey);
+      const normalizedKey = item.fileKey.trim().toLowerCase();
+      if (seenKeys.has(normalizedKey)) {
+        throw new BadRequestException('Não é permitido anexar o mesmo arquivo de mídia mais de uma vez');
+      }
+      seenKeys.add(normalizedKey);
     }
 
     const isUnlocked = getInitialMemoryUnlockState(dto.type);
@@ -77,6 +83,19 @@ export class MemoriesService {
     const memoryId = randomUUID();
 
     const { createdMemory, createdMedia } = await this.prisma.$transaction(async (tx) => {
+      if (mediaInputs.length > 0) {
+        const alreadyBoundCount = await tx.media.count({
+          where: {
+            originalKey: {
+              in: mediaInputs.map((item) => item.fileKey.trim()),
+            },
+          },
+        });
+        if (alreadyBoundCount > 0) {
+          throw new BadRequestException('Uma ou mais mídias informadas já pertencem a outra lembrança');
+        }
+      }
+
       const insertedRows = await tx.$queryRaw<MemorySqlRow[]>`
         INSERT INTO "Memory" (
           "id",
@@ -144,11 +163,13 @@ export class MemoriesService {
       return { createdMemory: memoryRow, createdMedia: mediaRows };
     });
 
-    for (const media of createdMedia) {
-      this.queueService.publishMediaProcessJob({
-        mediaId: media.id,
-        originalKey: media.originalKey,
-      });
+    if (isUnlocked) {
+      for (const media of createdMedia) {
+        this.queueService.publishMediaProcessJob({
+          mediaId: media.id,
+          originalKey: media.originalKey,
+        });
+      }
     }
 
     return serializeMemoryForClient({ ...createdMemory, media: createdMedia }, (media) => this.resolveMediaUrls(media));
@@ -297,6 +318,15 @@ export class MemoriesService {
       where: { memoryId: target.id },
       orderBy: { createdAt: 'asc' },
     });
+
+    for (const media of unlockedMedia) {
+      if (media.status === MediaStatus.PENDING && !media.thumbnailKey) {
+        this.queueService.publishMediaProcessJob({
+          mediaId: media.id,
+          originalKey: media.originalKey,
+        });
+      }
+    }
 
     return serializeMemoryForClient(
       {

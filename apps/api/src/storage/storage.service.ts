@@ -14,6 +14,8 @@ import type { EnvironmentVariables } from '../config/env.validation.js';
 import type { CreatePresignedUrlDto, PresignedUrlResponseDto } from './dto/presigned-url.dto.js';
 import {
   type AllowedMediaMimeType,
+  MAX_AVATAR_FILE_BYTES,
+  MAX_MEDIA_FILE_BYTES,
   PRESIGNED_GET_TTL_SECONDS,
   PRESIGNED_PUT_TTL_SECONDS,
 } from './storage.constants.js';
@@ -66,6 +68,10 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async createPresignedUploadUrl(coupleId: string, dto: CreatePresignedUrlDto): Promise<PresignedUrlResponseDto> {
+    if (dto.fileSize !== undefined && dto.fileSize > MAX_MEDIA_FILE_BYTES) {
+      throw new BadRequestException('O arquivo excede o tamanho máximo permitido de 10 MB');
+    }
+
     const ext = resolveSafeExtension(dto.filename, dto.mimeType);
     const fileKey = `originals/${coupleId}/${randomUUID()}.${ext}`;
 
@@ -87,6 +93,10 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async createAvatarPresignedUploadUrl(userId: string, dto: CreatePresignedUrlDto): Promise<PresignedUrlResponseDto> {
+    if (dto.fileSize !== undefined && dto.fileSize > MAX_AVATAR_FILE_BYTES) {
+      throw new BadRequestException('A foto de perfil excede o tamanho máximo permitido de 5 MB');
+    }
+
     const ext = resolveSafeExtension(dto.filename, dto.mimeType);
     const fileKey = `originals/avatars/${userId}/${randomUUID()}.${ext}`;
 
@@ -184,7 +194,7 @@ export class StorageService implements OnModuleDestroy {
     return { coupleId: match[1]!, fileUuid: match[2]! };
   }
 
-  async getObjectBuffer(fileKey: string): Promise<Buffer> {
+  async getObjectBuffer(fileKey: string, maxBytes = MAX_MEDIA_FILE_BYTES): Promise<Buffer> {
     const response = await this.s3.send(
       new GetObjectCommand({
         Bucket: this.bucket,
@@ -196,8 +206,56 @@ export class StorageService implements OnModuleDestroy {
       throw new InternalServerErrorException(`Objeto vazio retornado do S3 para chave ${fileKey}`);
     }
 
+    const maxMbLabel = `${Math.round((maxBytes / (1024 * 1024)) * 10) / 10} MB`;
+    if (typeof response.ContentLength === 'number' && response.ContentLength > maxBytes) {
+      this.destroyBodyStream(response.Body);
+      throw new BadRequestException(`Arquivo enviado excede o tamanho máximo permitido (${maxMbLabel})`);
+    }
+
+    const bodyCandidate = response.Body as unknown as {
+      [Symbol.asyncIterator]?: () => AsyncIterator<Uint8Array | Buffer>;
+      transformToByteArray?: () => Promise<Uint8Array>;
+    };
+
+    if (typeof bodyCandidate[Symbol.asyncIterator] === 'function') {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+
+      for await (const chunk of bodyCandidate as AsyncIterable<Uint8Array | Buffer>) {
+        const bufferChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += bufferChunk.byteLength;
+        if (totalBytes > maxBytes) {
+          this.destroyBodyStream(response.Body);
+          throw new BadRequestException(`Arquivo enviado excede o tamanho máximo permitido (${maxMbLabel})`);
+        }
+        chunks.push(bufferChunk);
+      }
+
+      if (totalBytes === 0) {
+        throw new BadRequestException('O arquivo enviado está vazio');
+      }
+      return Buffer.concat(chunks, totalBytes);
+    }
+
     const bytes = await response.Body.transformToByteArray();
+    if (bytes.byteLength === 0) {
+      throw new BadRequestException('O arquivo enviado está vazio');
+    }
+    if (bytes.byteLength > maxBytes) {
+      throw new BadRequestException(`Arquivo enviado excede o tamanho máximo permitido (${maxMbLabel})`);
+    }
     return Buffer.from(bytes);
+  }
+
+  private destroyBodyStream(body: unknown): void {
+    if (
+      body &&
+      typeof body === 'object' &&
+      'destroy' in body &&
+      typeof (body as { destroy: unknown }).destroy === 'function'
+    ) {
+      (body as { destroy: () => void }).destroy();
+    }
   }
 
   async putObjectBuffer(fileKey: string, body: Buffer, contentType: string): Promise<void> {

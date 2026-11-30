@@ -99,6 +99,31 @@ class EnvReader {
       .filter(Boolean);
   }
 
+  corsOrigins(key: string, fallback?: string): string[] {
+    const items = this.list(key, fallback);
+    if (items.length === 0) {
+      this.errors.push(`${key} deve informar ao menos uma origem permitida`);
+      return items;
+    }
+
+    for (const origin of items) {
+      if (origin === '*') {
+        this.errors.push(`${key} não permite wildcard "*" quando credentials está habilitado`);
+        continue;
+      }
+      try {
+        const parsed = new URL(origin);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          this.errors.push(`${key} contém origem com protocolo inválido (${origin})`);
+        }
+      } catch {
+        this.errors.push(`${key} contém origem inválida (${origin})`);
+      }
+    }
+
+    return items;
+  }
+
   jwtSecret(nodeEnv: NodeEnv): string {
     const fallback = nodeEnv === 'production' ? undefined : DEV_JWT_FALLBACK;
     const secret = this.read('JWT_SECRET', fallback);
@@ -130,7 +155,7 @@ export function validateEnv(raw: RawEnv): EnvironmentVariables {
     NODE_ENV: nodeEnv,
     PORT: env.port('PORT', '3000'),
     API_PREFIX: env.string('API_PREFIX', 'api'),
-    CORS_ORIGINS: env.list('CORS_ORIGINS', 'http://localhost:5173'),
+    CORS_ORIGINS: env.corsOrigins('CORS_ORIGINS', 'http://localhost:5173'),
 
     JWT_SECRET: env.jwtSecret(nodeEnv),
     JWT_EXPIRES_IN: env.duration('JWT_EXPIRES_IN', '7d'),
@@ -147,6 +172,18 @@ export function validateEnv(raw: RawEnv): EnvironmentVariables {
     S3_PUBLIC_PREFIX: env.string('S3_PUBLIC_PREFIX', 'thumbnails'),
     S3_PUBLIC_URL: env.url('S3_PUBLIC_URL', ['http:', 'https:']),
   };
+
+  if (nodeEnv === 'production') {
+    if (config.S3_SECRET_KEY === 'atlasminio123') {
+      env.errors.push('S3_SECRET_KEY padrão de desenvolvimento não pode ser usada em produção');
+    }
+    if (config.DATABASE_URL.includes('//atlas:atlas@')) {
+      env.errors.push('DATABASE_URL com credenciais padrão de desenvolvimento não pode ser usada em produção');
+    }
+    if (config.RABBITMQ_URL.includes('//atlas:atlas@')) {
+      env.errors.push('RABBITMQ_URL com credenciais padrão de desenvolvimento não pode ser usada em produção');
+    }
+  }
 
   if (env.errors.length > 0) {
     throw new Error(

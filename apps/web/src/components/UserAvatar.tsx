@@ -16,10 +16,20 @@ interface UserAvatarProps {
   className?: string;
 }
 
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function UserAvatar({ name, avatarUrl, size = 'sm', className = '' }: UserAvatarProps) {
   const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
   const initial = name.trim().charAt(0).toUpperCase() || '?';
-  const showImage = Boolean(avatarUrl) && brokenUrl !== avatarUrl;
+  const showImage = isSafeHttpUrl(avatarUrl) && brokenUrl !== avatarUrl;
 
   return (
     <span

@@ -6,6 +6,7 @@ import type { AllowedMediaMimeType, CoupleMeResponse, PresignedUrlResponse, User
 import { useAuth } from '../auth/auth-context.ts';
 
 const ALLOWED_TYPES: readonly AllowedMediaMimeType[] = ['image/jpeg', 'image/png', 'image/webp'];
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -43,6 +44,11 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
       return;
     }
 
+    if (file.size > MAX_AVATAR_BYTES) {
+      setError('A foto de perfil deve ter no máximo 5 MB.');
+      return;
+    }
+
     setError(null);
     setUploading(true);
     setUploadProgress(0);
@@ -53,6 +59,7 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
         body: {
           filename: file.name,
           mimeType: file.type as AllowedMediaMimeType,
+          fileSize: file.size,
         },
       });
 

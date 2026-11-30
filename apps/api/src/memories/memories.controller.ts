@@ -9,8 +9,10 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { RequireCouple } from '../common/guards/couple-isolation.guard.js';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type.js';
@@ -50,6 +52,7 @@ export class MemoriesController {
     return this.memoriesService.findAllForCouple(user);
   }
 
+  @Throttle({ default: { ttl: 60_000, limit: 15 } })
   @Post(':id/attempt-unlock')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -58,6 +61,7 @@ export class MemoriesController {
   @ApiOkResponse({ type: MemoryItemResponseDto })
   @ApiForbiddenResponse({ description: 'Condições de data ou distância ainda não satisfeitas' })
   @ApiNotFoundResponse({ description: 'Cápsula não encontrada' })
+  @ApiTooManyRequestsResponse({ description: 'Limite de tentativas de desbloqueio excedido' })
   attemptUnlock(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
