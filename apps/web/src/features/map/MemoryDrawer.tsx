@@ -27,7 +27,6 @@ import type { MemoryItem } from '../../types/api.ts';
 export interface ActivePosition {
   lat: number;
   lng: number;
-  source: 'simulator' | 'browser-gps';
 }
 
 interface MemoryDrawerProps {
@@ -40,7 +39,6 @@ interface MemoryDrawerProps {
   onClose: () => void;
   onAttemptUnlock: (memory: MemoryItem) => void;
   onDeleteMemory: (memory: MemoryItem) => void;
-  onEnableSimulatorNear: (lat: number, lng: number, radiusMeters: number | null) => void;
 }
 
 export function MemoryDrawer({
@@ -53,7 +51,6 @@ export function MemoryDrawer({
   onClose,
   onAttemptUnlock,
   onDeleteMemory,
-  onEnableSimulatorNear,
 }: MemoryDrawerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [loadedImageId, setLoadedImageId] = useState<string | null>(null);
@@ -283,8 +280,7 @@ export function MemoryDrawer({
                         </div>
                         <div className="flex items-center justify-between text-xs">
                           <span className="text-zinc-400">
-                            {activePosition?.source === 'simulator' ? 'Posição simulada' : 'GPS atual'}:{' '}
-                            <strong className="font-mono text-zinc-200">{liveDistanceMeters} m</strong>
+                            GPS atual: <strong className="font-mono text-zinc-200">{liveDistanceMeters} m</strong>
                           </span>
                           <span className={isInsideRadius ? 'font-medium text-emerald-400' : 'text-amber-300'}>
                             {isInsideRadius
@@ -294,18 +290,9 @@ export function MemoryDrawer({
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-2.5">
-                        <p className="text-xs leading-relaxed text-zinc-400">
-                          Entre no círculo âmbar desenhado no mapa para liberar a leitura.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => onEnableSimulatorNear(memory.lat, memory.lng, memory.unlockRadiusMeters)}
-                          className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 transition hover:text-sky-300"
-                        >
-                          Simular caminhada até este ponto
-                        </button>
-                      </div>
+                      <p className="mt-2.5 text-xs leading-relaxed text-zinc-400">
+                        Entre no círculo âmbar desenhado no mapa para liberar a leitura.
+                      </p>
                     )}
                   </div>
                 )}

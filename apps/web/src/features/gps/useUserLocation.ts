@@ -11,7 +11,6 @@ export type GeolocationStatus = 'locating' | 'refining' | 'precise' | 'low_accur
 
 export interface UseUserLocationOptions {
   enabled?: boolean;
-  paused?: boolean;
 }
 
 export interface UseUserLocationResult {
@@ -24,7 +23,6 @@ export interface UseUserLocationResult {
   isLocating: boolean;
   isRefining: boolean;
   isPrecise: boolean;
-  isLowAccuracy: boolean;
   hasError: boolean;
   requestLocation: (onSuccess?: (coords: UserCoordinates) => void, onFailure?: (message: string) => void) => void;
 }
@@ -56,7 +54,7 @@ function mapGeolocationErrorMessage(error: GeolocationPositionError): string {
 }
 
 export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLocationResult {
-  const { enabled = true, paused = false } = options;
+  const { enabled = true } = options;
   const supported = isBrowserGeolocationSupported();
 
   const [coords, setCoords] = useState<UserCoordinates | null>(null);
@@ -66,16 +64,11 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
   );
 
   const mountedRef = useRef(true);
-  const pausedRef = useRef(paused);
   const requestSeqRef = useRef(0);
   const watchIdRef = useRef<number | null>(null);
   const graceTimerRef = useRef<number | null>(null);
   const graceElapsedRef = useRef(false);
   const currentFixRef = useRef<UserCoordinates | null>(null);
-
-  useEffect(() => {
-    pausedRef.current = paused;
-  }, [paused]);
 
   const stopWatcher = useCallback(() => {
     if (watchIdRef.current !== null && isBrowserGeolocationSupported()) {
@@ -90,7 +83,7 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
 
   const startContinuousWatch = useCallback(
     (seq: number, onSuccess?: (resolved: UserCoordinates) => void, onFailure?: (message: string) => void) => {
-      if (!isBrowserGeolocationSupported() || pausedRef.current) return;
+      if (!isBrowserGeolocationSupported()) return;
 
       stopWatcher();
       graceElapsedRef.current = false;
@@ -99,7 +92,7 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
       let bestNotifiedAccuracy = Number.POSITIVE_INFINITY;
 
       graceTimerRef.current = window.setTimeout(() => {
-        if (!mountedRef.current || pausedRef.current || seq !== requestSeqRef.current) return;
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
         graceElapsedRef.current = true;
 
         const latest = currentFixRef.current;
@@ -108,14 +101,13 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
         if (latest.accuracy > LOW_ACCURACY_THRESHOLD_METERS) {
           setStatus('low_accuracy');
         } else if (latest.accuracy > PRECISE_THRESHOLD_METERS) {
-          // Leituras intermediárias (51m–150m) encerram o aviso de refinamento após 10s mantendo o watcher ativo
           setStatus('precise');
         }
       }, LOW_ACCURACY_GRACE_MS);
 
       const watchId = navigator.geolocation.watchPosition(
         (position) => {
-          if (!mountedRef.current || pausedRef.current || seq !== requestSeqRef.current) return;
+          if (!mountedRef.current || seq !== requestSeqRef.current) return;
 
           const nextAccuracy = Math.max(1, Math.round(position.coords.accuracy));
           const nextCoords: UserCoordinates = {
@@ -156,9 +148,8 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
           }
         },
         (err) => {
-          if (!mountedRef.current || pausedRef.current || seq !== requestSeqRef.current) return;
+          if (!mountedRef.current || seq !== requestSeqRef.current) return;
 
-          // Se já possuímos uma coordenada válida, preservamos a última posição conhecida sem quebrar a sessão
           if (currentFixRef.current !== null) {
             if (currentFixRef.current.accuracy > LOW_ACCURACY_THRESHOLD_METERS) {
               setStatus('low_accuracy');
@@ -183,7 +174,7 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
   useEffect(() => {
     mountedRef.current = true;
 
-    if (!enabled || paused || !supported) {
+    if (!enabled || !supported) {
       stopWatcher();
       return () => {
         mountedRef.current = false;
@@ -198,7 +189,7 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
       mountedRef.current = false;
       stopWatcher();
     };
-  }, [enabled, paused, supported, startContinuousWatch, stopWatcher]);
+  }, [enabled, supported, startContinuousWatch, stopWatcher]);
 
   const requestLocation = useCallback(
     (onSuccess?: (resolved: UserCoordinates) => void, onFailure?: (message: string) => void) => {
@@ -210,8 +201,6 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
         return;
       }
 
-      if (pausedRef.current) return;
-
       const seq = ++requestSeqRef.current;
       if (currentFixRef.current === null) {
         setStatus('locating');
@@ -220,7 +209,6 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
       }
       setErrorMessage(null);
 
-      // Se já temos uma leitura muito precisa em mãos, entrega imediatamente enquanto continua refinando
       if (currentFixRef.current && currentFixRef.current.accuracy <= PRECISE_THRESHOLD_METERS) {
         onSuccess?.(currentFixRef.current);
       }
@@ -237,11 +225,10 @@ export function useUserLocation(options: UseUserLocationOptions = {}): UseUserLo
     accuracy: coords?.accuracy ?? null,
     status,
     errorMessage,
-    isLocating: !paused && status === 'locating',
-    isRefining: !paused && status === 'refining',
-    isPrecise: !paused && status === 'precise',
-    isLowAccuracy: !paused && status === 'low_accuracy',
-    hasError: !paused && status === 'error',
+    isLocating: status === 'locating',
+    isRefining: status === 'refining',
+    isPrecise: status === 'precise',
+    hasError: status === 'error',
     requestLocation,
   };
 }

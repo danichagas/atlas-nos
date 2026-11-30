@@ -86,25 +86,6 @@ export function createRealUserLocationIcon(): L.DivIcon {
   });
 }
 
-export function createSimulatedGpsIcon(): L.DivIcon {
-  const html = `
-    <div style="width:42px;height:42px;display:flex;align-items:center;justify-content:center;cursor:grab;" title="Arraste para simular sua posição GPS">
-      <svg width="42" height="42" viewBox="0 0 42 42" fill="none" xmlns="http://www.w3.org/2000/svg" style="overflow:visible;filter:drop-shadow(0 0 14px rgba(56,189,248,0.8));">
-        <circle cx="21" cy="21" r="17" fill="rgba(56,189,248,0.16)" stroke="#38BDF8" stroke-width="1.2" stroke-dasharray="3 3"/>
-        <circle cx="21" cy="21" r="8.5" fill="#38BDF8" stroke="#F4F4F5" stroke-width="2.2"/>
-        <circle cx="21" cy="21" r="2.6" fill="#09090B"/>
-      </svg>
-    </div>
-  `;
-
-  return L.divIcon({
-    className: 'atlas-custom-pin',
-    html,
-    iconSize: [42, 42],
-    iconAnchor: [21, 21],
-  });
-}
-
 /** Pin arrastável de check-in / ajuste fino ao criar uma nova memória ou cápsula. */
 export function createDraftCreationPinIcon(type: MemoryType): L.DivIcon {
   const fill = type === 'CAPSULE' ? '#FBBF24' : '#FB7185';

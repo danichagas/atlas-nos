@@ -27,11 +27,10 @@ interface CreateMemoryModalProps {
   type: MemoryType;
   reverseLookupSeq: number;
   userCoords?: UserCoordinates | null;
-  simulatorCoords?: { lat: number; lng: number } | null;
   isLocatingUser?: boolean;
   onTypeChange: (nextType: MemoryType) => void;
   onCoordsChange: (lat: number, lng: number) => void;
-  onRequestFreshGps?: (onSuccess: (coords: UserCoordinates) => void, onFailure?: (message: string) => void) => void;
+  onRequestFreshGps: (onSuccess: (coords: UserCoordinates) => void, onFailure?: (message: string) => void) => void;
   onPreviewLocation?: (lat: number, lng: number) => void;
   onEnterFullMapAdjust: () => void;
   onClose: () => void;
@@ -83,7 +82,6 @@ export function CreateMemoryModal({
   type,
   reverseLookupSeq,
   userCoords = null,
-  simulatorCoords = null,
   isLocatingUser = false,
   onTypeChange,
   onCoordsChange,
@@ -202,20 +200,11 @@ export function CreateMemoryModal({
   function handleUseCurrentLocation() {
     setError(null);
 
-    if (simulatorCoords) {
-      onCoordsChange(simulatorCoords.lat, simulatorCoords.lng);
-      onPreviewLocation?.(simulatorCoords.lat, simulatorCoords.lng);
-      runReverseLookupOnDemand(simulatorCoords.lat, simulatorCoords.lng, true);
-      return;
-    }
-
     if (userCoords) {
       onCoordsChange(userCoords.lat, userCoords.lng);
       onPreviewLocation?.(userCoords.lat, userCoords.lng);
       runReverseLookupOnDemand(userCoords.lat, userCoords.lng, true);
     }
-
-    if (!onRequestFreshGps) return;
 
     setCheckingInGps(true);
     onRequestFreshGps(
@@ -246,7 +235,7 @@ export function CreateMemoryModal({
     }
 
     setIsSearchingPlaces(true);
-    const proximity = simulatorCoords ?? (userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : coords);
+    const proximity = userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : coords;
 
     searchTimerRef.current = window.setTimeout(() => {
       const controller = new AbortController();
@@ -414,13 +403,7 @@ export function CreateMemoryModal({
   }
 
   const busyLocating = checkingInGps || isLocatingUser;
-  const accuracyBadge = simulatorCoords
-    ? 'Simulador'
-    : userCoords
-      ? `±${userCoords.accuracy}m`
-      : busyLocating
-        ? 'GPS…'
-        : null;
+  const accuracyBadge = userCoords ? `±${userCoords.accuracy}m` : busyLocating ? 'GPS…' : null;
 
   return (
     <div
@@ -476,7 +459,7 @@ export function CreateMemoryModal({
           <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/70 p-3.5">
             <button
               type="button"
-              disabled={busyLocating && !userCoords && !simulatorCoords}
+              disabled={busyLocating && !userCoords}
               onClick={handleUseCurrentLocation}
               className="flex w-full items-center justify-between gap-3 rounded-xl border border-sky-400/30 bg-sky-400/[0.09] px-3.5 py-2.5 text-left transition hover:border-sky-400/50 hover:bg-sky-400/[0.15] disabled:opacity-60"
             >
@@ -491,9 +474,7 @@ export function CreateMemoryModal({
                     Usar minha localização atual
                   </span>
                   <span className="block truncate text-[11px] text-zinc-400">
-                    {simulatorCoords
-                      ? 'Sincronizar com o marcador do Modo Simulador GPS'
-                      : 'Cravar coordenada atual e sugerir nome do estabelecimento'}
+                    Cravar coordenada atual e sugerir nome do estabelecimento
                   </span>
                 </span>
               </span>
@@ -501,11 +482,9 @@ export function CreateMemoryModal({
               {accuracyBadge && (
                 <span
                   className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${
-                    simulatorCoords
-                      ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
-                      : userCoords && userCoords.accuracy <= 50
-                        ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-300'
-                        : 'border-amber-400/35 bg-amber-400/10 text-amber-200'
+                    userCoords && userCoords.accuracy <= 50
+                      ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-300'
+                      : 'border-amber-400/35 bg-amber-400/10 text-amber-200'
                   }`}
                 >
                   {accuracyBadge}
