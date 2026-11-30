@@ -1,7 +1,9 @@
-import { Crosshair, ImagePlus, Loader2, LocateFixed, Lock, MapPin, Search, Sparkles, Trash2, X } from 'lucide-react';
-import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
+import type L from 'leaflet';
+import { Crosshair, ImagePlus, Loader2, Lock, MapPin, Maximize2, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import { ApiError, apiRequest, uploadFileToPresignedUrl } from '../../lib/api.ts';
-import { type GeocodedPlace, searchPlaces } from '../../lib/geocoding.ts';
+import { type GeocodedPlace, reverseGeocodePlace, searchPlaces } from '../../lib/geocoding.ts';
 import type {
   AllowedMediaMimeType,
   CreateMemoryPayload,
@@ -10,21 +12,29 @@ import type {
   PresignedUrlResponse,
 } from '../../types/api.ts';
 import type { UserCoordinates } from '../gps/useUserLocation.ts';
+import { createDraftCreationPinIcon } from './map-pins.ts';
 
 const ALLOWED_TYPES: readonly AllowedMediaMimeType[] = ['image/jpeg', 'image/png', 'image/webp'];
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB
 const RADIUS_PRESETS = [50, 150, 300, 1000] as const;
+const SEARCH_DEBOUNCE_MS = 600;
+const MINI_MAP_TILE_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
 
 interface CreateMemoryModalProps {
   isOpen: boolean;
-  initialCoords: { lat: number; lng: number };
-  initialType?: MemoryType;
+  isAdjustingOnFullMap: boolean;
+  coords: { lat: number; lng: number };
+  type: MemoryType;
+  reverseLookupSeq: number;
   userCoords?: UserCoordinates | null;
+  simulatorCoords?: { lat: number; lng: number } | null;
   isLocatingUser?: boolean;
-  onRequestFreshGps?: (onSuccess: (coords: UserCoordinates) => void, onFailure: (message: string) => void) => void;
+  onTypeChange: (nextType: MemoryType) => void;
+  onCoordsChange: (lat: number, lng: number) => void;
+  onRequestFreshGps?: (onSuccess: (coords: UserCoordinates) => void, onFailure?: (message: string) => void) => void;
   onPreviewLocation?: (lat: number, lng: number) => void;
+  onEnterFullMapAdjust: () => void;
   onClose: () => void;
-  onRequestPickOnMap: () => void;
   onCreated: (created: MemoryItem) => void;
 }
 
@@ -34,32 +44,66 @@ function todayIsoDate(): string {
   return new Date(now.getTime() - offsetMs).toISOString().slice(0, 10);
 }
 
+function MiniMapSync({
+  lat,
+  lng,
+  onPickPoint,
+}: {
+  lat: number;
+  lng: number;
+  onPickPoint: (lat: number, lng: number) => void;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [map]);
+
+  useEffect(() => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    map.setView([lat, lng], Math.max(map.getZoom(), 18), { animate: true });
+  }, [map, lat, lng]);
+
+  useMapEvents({
+    click(event) {
+      onPickPoint(event.latlng.lat, event.latlng.lng);
+    },
+  });
+
+  return null;
+}
+
 export function CreateMemoryModal({
   isOpen,
-  initialCoords,
-  initialType = 'MEMORY',
+  isAdjustingOnFullMap,
+  coords,
+  type,
+  reverseLookupSeq,
   userCoords = null,
+  simulatorCoords = null,
   isLocatingUser = false,
+  onTypeChange,
+  onCoordsChange,
   onRequestFreshGps,
   onPreviewLocation,
+  onEnterFullMapAdjust,
   onClose,
-  onRequestPickOnMap,
   onCreated,
 }: CreateMemoryModalProps) {
-  const [type, setType] = useState<MemoryType>(initialType);
   const [title, setTitle] = useState('');
   const [placeName, setPlaceName] = useState('');
+  const [isSuggestingPlace, setIsSuggestingPlace] = useState(false);
   const [memoryDate, setMemoryDate] = useState(todayIsoDate);
   const [content, setContent] = useState('');
-  const [lat, setLat] = useState(() => initialCoords.lat.toFixed(6));
-  const [lng, setLng] = useState(() => initialCoords.lng.toFixed(6));
-  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(() => userCoords?.accuracyMeters ?? null);
-  const [locatingInModal, setLocatingInModal] = useState(false);
+  const [checkingInGps, setCheckingInGps] = useState(false);
 
   const [placeQuery, setPlaceQuery] = useState('');
   const [placeResults, setPlaceResults] = useState<GeocodedPlace[]>([]);
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
-  const [placeSearchError, setPlaceSearchError] = useState<string | null>(null);
+  const [hasSearchedEmpty, setHasSearchedEmpty] = useState(false);
 
   const [unlockAtLocal, setUnlockAtLocal] = useState('');
   const [unlockRadius, setUnlockRadius] = useState<string>('150');
@@ -70,8 +114,22 @@ export function CreateMemoryModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const userEditedPlaceRef = useRef(false);
+  const placeNameRef = useRef(placeName);
+  const coordsRef = useRef(coords);
   const searchTimerRef = useRef<number | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const reverseAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    placeNameRef.current = placeName;
+  }, [placeName]);
+
+  useEffect(() => {
+    coordsRef.current = coords;
+  }, [coords]);
+
+  const draftPinIcon = useMemo(() => createDraftCreationPinIcon(type), [type]);
 
   useEffect(() => {
     return () => {
@@ -85,10 +143,32 @@ export function CreateMemoryModal({
         window.clearTimeout(searchTimerRef.current);
       }
       searchAbortRef.current?.abort();
+      reverseAbortRef.current?.abort();
     };
   }, []);
 
-  if (!isOpen) return null;
+  // Geocodificação reversa sob demanda ao abrir o modal ou concluir o ajuste no mapa em tela cheia
+  useEffect(() => {
+    if (!isOpen || reverseLookupSeq === 0) return;
+
+    reverseAbortRef.current?.abort();
+    const controller = new AbortController();
+    reverseAbortRef.current = controller;
+
+    const target = coordsRef.current;
+    void reverseGeocodePlace(target.lat, target.lng, controller.signal).then((suggested) => {
+      if (controller.signal.aborted || !suggested) return;
+      if (!userEditedPlaceRef.current || !placeNameRef.current.trim()) {
+        setPlaceName(suggested);
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [isOpen, reverseLookupSeq]);
+
+  if (!isOpen || isAdjustingOnFullMap) return null;
 
   function cancelPendingPlaceSearch() {
     if (searchTimerRef.current !== null) {
@@ -101,9 +181,62 @@ export function CreateMemoryModal({
     }
   }
 
+  function runReverseLookupOnDemand(targetLat: number, targetLng: number, overwriteUserText: boolean) {
+    reverseAbortRef.current?.abort();
+    const controller = new AbortController();
+    reverseAbortRef.current = controller;
+    setIsSuggestingPlace(true);
+
+    void reverseGeocodePlace(targetLat, targetLng, controller.signal).then((suggested) => {
+      if (controller.signal.aborted) return;
+      setIsSuggestingPlace(false);
+      if (!suggested) return;
+
+      if (overwriteUserText || !userEditedPlaceRef.current || !placeNameRef.current.trim()) {
+        userEditedPlaceRef.current = false;
+        setPlaceName(suggested);
+      }
+    });
+  }
+
+  function handleUseCurrentLocation() {
+    setError(null);
+
+    if (simulatorCoords) {
+      onCoordsChange(simulatorCoords.lat, simulatorCoords.lng);
+      onPreviewLocation?.(simulatorCoords.lat, simulatorCoords.lng);
+      runReverseLookupOnDemand(simulatorCoords.lat, simulatorCoords.lng, true);
+      return;
+    }
+
+    if (userCoords) {
+      onCoordsChange(userCoords.lat, userCoords.lng);
+      onPreviewLocation?.(userCoords.lat, userCoords.lng);
+      runReverseLookupOnDemand(userCoords.lat, userCoords.lng, true);
+    }
+
+    if (!onRequestFreshGps) return;
+
+    setCheckingInGps(true);
+    onRequestFreshGps(
+      (fresh) => {
+        setCheckingInGps(false);
+        onCoordsChange(fresh.lat, fresh.lng);
+        onPreviewLocation?.(fresh.lat, fresh.lng);
+        runReverseLookupOnDemand(fresh.lat, fresh.lng, true);
+      },
+      (message) => {
+        setCheckingInGps(false);
+        if (!userCoords) {
+          setError(message);
+        }
+      },
+    );
+  }
+
   function handlePlaceQueryChange(nextValue: string) {
     setPlaceQuery(nextValue);
-    setPlaceSearchError(null);
+    setHasSearchedEmpty(false);
     cancelPendingPlaceSearch();
 
     if (nextValue.trim().length < 2) {
@@ -113,9 +246,7 @@ export function CreateMemoryModal({
     }
 
     setIsSearchingPlaces(true);
-    const proximity = userCoords
-      ? { lat: userCoords.lat, lng: userCoords.lng }
-      : { lat: Number(lat) || initialCoords.lat, lng: Number(lng) || initialCoords.lng };
+    const proximity = simulatorCoords ?? (userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : coords);
 
     searchTimerRef.current = window.setTimeout(() => {
       const controller = new AbortController();
@@ -124,54 +255,32 @@ export function CreateMemoryModal({
       void searchPlaces(nextValue, {
         signal: controller.signal,
         proximity,
-      })
-        .then((items) => {
-          if (controller.signal.aborted) return;
-          setPlaceResults(items);
-          setIsSearchingPlaces(false);
-          if (items.length === 0) {
-            setPlaceSearchError('Nenhum estabelecimento ou endereço encontrado para essa busca.');
-          }
-        })
-        .catch((err: unknown) => {
-          if (controller.signal.aborted) return;
-          setIsSearchingPlaces(false);
-          setPlaceResults([]);
-          setPlaceSearchError(err instanceof Error ? err.message : 'Não foi possível buscar locais neste momento.');
-        });
-    }, 350);
+      }).then((items) => {
+        if (controller.signal.aborted) return;
+        setPlaceResults(items);
+        setIsSearchingPlaces(false);
+        setHasSearchedEmpty(items.length === 0);
+      });
+    }, SEARCH_DEBOUNCE_MS);
   }
 
   function handleSelectPlaceResult(place: GeocodedPlace) {
     cancelPendingPlaceSearch();
-    setLat(place.lat.toFixed(6));
-    setLng(place.lng.toFixed(6));
+    reverseAbortRef.current?.abort();
+    setIsSuggestingPlace(false);
+    userEditedPlaceRef.current = true;
     setPlaceName(place.primaryName);
     setPlaceQuery('');
     setPlaceResults([]);
-    setPlaceSearchError(null);
-    setGpsAccuracyMeters(null);
+    setHasSearchedEmpty(false);
+    onCoordsChange(place.lat, place.lng);
     onPreviewLocation?.(place.lat, place.lng);
   }
 
-  function handleUseExactGps() {
-    if (!onRequestFreshGps) return;
-    setError(null);
-    setLocatingInModal(true);
-
-    onRequestFreshGps(
-      (resolved) => {
-        setLocatingInModal(false);
-        setLat(resolved.lat.toFixed(6));
-        setLng(resolved.lng.toFixed(6));
-        setGpsAccuracyMeters(resolved.accuracyMeters);
-        onPreviewLocation?.(resolved.lat, resolved.lng);
-      },
-      (message) => {
-        setLocatingInModal(false);
-        setError(message);
-      },
-    );
+  function handleMiniMapPinAdjusted(nextLat: number, nextLng: number) {
+    onCoordsChange(nextLat, nextLng);
+    onPreviewLocation?.(nextLat, nextLng);
+    runReverseLookupOnDemand(nextLat, nextLng, false);
   }
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -203,11 +312,13 @@ export function CreateMemoryModal({
 
   function resetForm() {
     cancelPendingPlaceSearch();
+    reverseAbortRef.current?.abort();
+    userEditedPlaceRef.current = false;
     setTitle('');
     setPlaceName('');
     setPlaceQuery('');
     setPlaceResults([]);
-    setPlaceSearchError(null);
+    setHasSearchedEmpty(false);
     setContent('');
     setMemoryDate(todayIsoDate());
     setUnlockAtLocal('');
@@ -220,13 +331,11 @@ export function CreateMemoryModal({
     event.preventDefault();
     setError(null);
 
-    const parsedLat = Number(lat);
-    const parsedLng = Number(lng);
-    if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+    if (!Number.isFinite(coords.lat) || coords.lat < -90 || coords.lat > 90) {
       setError('Latitude inválida (deve estar entre -90 e 90).');
       return;
     }
-    if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+    if (!Number.isFinite(coords.lng) || coords.lng < -180 || coords.lng > 180) {
       setError('Longitude inválida (deve estar entre -180 e 180).');
       return;
     }
@@ -271,8 +380,8 @@ export function CreateMemoryModal({
         title: title.trim(),
         content: content.trim(),
         type,
-        lat: parsedLat,
-        lng: parsedLng,
+        lat: Number(coords.lat.toFixed(6)),
+        lng: Number(coords.lng.toFixed(6)),
         memoryDate: new Date(`${memoryDate}T12:00:00`).toISOString(),
         ...(placeName.trim() ? { placeName: placeName.trim() } : {}),
         ...(uploadedMedia ? { media: uploadedMedia } : {}),
@@ -304,16 +413,23 @@ export function CreateMemoryModal({
     }
   }
 
-  const busyLocating = locatingInModal || isLocatingUser;
+  const busyLocating = checkingInGps || isLocatingUser;
+  const accuracyBadge = simulatorCoords
+    ? 'Simulador'
+    : userCoords
+      ? `±${userCoords.accuracy}m`
+      : busyLocating
+        ? 'GPS…'
+        : null;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-memory-title"
-      className="fixed inset-0 z-[1050] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-xs"
+      className="fixed inset-0 z-[1050] flex items-center justify-center bg-black/75 px-4 py-5 backdrop-blur-xs"
     >
-      <div className="atlas-glass animate-vault-reveal flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl">
+      <div className="atlas-glass animate-vault-reveal flex max-h-[93vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl">
         <div className="flex items-center justify-between border-b border-zinc-800/80 px-6 py-4">
           <h2 id="create-memory-title" className="font-serif text-2xl font-medium text-zinc-100">
             Guardar neste ponto
@@ -332,7 +448,7 @@ export function CreateMemoryModal({
           <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/85 p-1">
             <button
               type="button"
-              onClick={() => setType('MEMORY')}
+              onClick={() => onTypeChange('MEMORY')}
               className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
                 type === 'MEMORY'
                   ? 'bg-rose-400/15 text-rose-300 ring-1 ring-rose-400/40'
@@ -344,7 +460,7 @@ export function CreateMemoryModal({
             </button>
             <button
               type="button"
-              onClick={() => setType('CAPSULE')}
+              onClick={() => onTypeChange('CAPSULE')}
               className={`flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium transition ${
                 type === 'CAPSULE'
                   ? 'bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/40'
@@ -356,62 +472,57 @@ export function CreateMemoryModal({
             </button>
           </div>
 
-          <div>
-            <label htmlFor="mem-title" className="mb-1 block text-xs font-medium text-zinc-300">
-              Título
-            </label>
-            <input
-              id="mem-title"
-              type="text"
-              required
-              maxLength={200}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={type === 'CAPSULE' ? 'Ex.: Leia quando voltarmos aqui' : 'Ex.: Aquele jantar especial'}
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
-            />
-          </div>
-
-          {/* Busca rápida de restaurante / estabelecimento / endereço exato + GPS de alta precisão */}
-          <div className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/65 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-zinc-300">Localização exata</span>
-              <div className="flex flex-wrap items-center gap-2.5">
-                {onRequestFreshGps && (
-                  <button
-                    type="button"
-                    disabled={busyLocating}
-                    onClick={handleUseExactGps}
-                    className="inline-flex items-center gap-1 font-medium text-sky-400 transition hover:text-sky-300 disabled:opacity-60"
-                  >
-                    {busyLocating ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <LocateFixed className="size-3.5" />
-                    )}
-                    Usar meu GPS exato
-                  </button>
+          {/* Bloco Check-in no Local Atual + Autocomplete + Ajuste Fino por Arraste */}
+          <div className="space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/70 p-3.5">
+            <button
+              type="button"
+              disabled={busyLocating && !userCoords && !simulatorCoords}
+              onClick={handleUseCurrentLocation}
+              className="flex w-full items-center justify-between gap-3 rounded-xl border border-sky-400/30 bg-sky-400/[0.09] px-3.5 py-2.5 text-left transition hover:border-sky-400/50 hover:bg-sky-400/[0.15] disabled:opacity-60"
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                {busyLocating ? (
+                  <Loader2 className="size-4 shrink-0 animate-spin text-sky-400" />
+                ) : (
+                  <Crosshair className="size-4 shrink-0 text-sky-400" />
                 )}
-                <button
-                  type="button"
-                  onClick={onRequestPickOnMap}
-                  className="inline-flex items-center gap-1 font-medium text-rose-300 transition hover:text-rose-200"
-                >
-                  <Crosshair className="size-3.5" />
-                  Apontar no mapa
-                </button>
-              </div>
-            </div>
+                <span className="min-w-0">
+                  <span className="block truncate text-xs font-semibold text-zinc-100">
+                    Usar minha localização atual
+                  </span>
+                  <span className="block truncate text-[11px] text-zinc-400">
+                    {simulatorCoords
+                      ? 'Sincronizar com o marcador do Modo Simulador GPS'
+                      : 'Cravar coordenada atual e sugerir nome do estabelecimento'}
+                  </span>
+                </span>
+              </span>
 
+              {accuracyBadge && (
+                <span
+                  className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${
+                    simulatorCoords
+                      ? 'border-sky-400/40 bg-sky-400/15 text-sky-200'
+                      : userCoords && userCoords.accuracy <= 50
+                        ? 'border-emerald-400/40 bg-emerald-400/15 text-emerald-300'
+                        : 'border-amber-400/35 bg-amber-400/10 text-amber-200'
+                  }`}
+                >
+                  {accuracyBadge}
+                </span>
+              )}
+            </button>
+
+            {/* Busca rápida de local (Autocomplete com debounce de 600ms) */}
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-zinc-500" />
               <input
                 type="text"
                 value={placeQuery}
                 onChange={(e) => handlePlaceQueryChange(e.target.value)}
-                placeholder="Buscar restaurante, café, praça ou endereço…"
+                placeholder="Buscar restaurante, estabelecimento ou endereço…"
                 aria-label="Buscar restaurante ou endereço"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-900/95 py-2 pr-8 pl-8.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-900/95 py-2 pr-8 pl-8.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none"
               />
               {isSearchingPlaces && (
                 <Loader2 className="absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 animate-spin text-zinc-400" />
@@ -423,9 +534,9 @@ export function CreateMemoryModal({
                     cancelPendingPlaceSearch();
                     setPlaceQuery('');
                     setPlaceResults([]);
-                    setPlaceSearchError(null);
+                    setHasSearchedEmpty(false);
                   }}
-                  aria-label="Limpar busca de local"
+                  aria-label="Limpar busca"
                   className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-500 hover:text-zinc-200"
                 >
                   <X className="size-3.5" />
@@ -434,7 +545,7 @@ export function CreateMemoryModal({
             </div>
 
             {placeResults.length > 0 && (
-              <ul className="max-h-44 divide-y divide-zinc-800/80 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/95">
+              <ul className="max-h-40 divide-y divide-zinc-800/80 overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/95">
                 {placeResults.map((place) => (
                   <li key={place.id}>
                     <button
@@ -455,43 +566,107 @@ export function CreateMemoryModal({
               </ul>
             )}
 
-            {placeSearchError && <p className="text-[11px] text-zinc-400">{placeSearchError}</p>}
-
-            {gpsAccuracyMeters !== null && (
-              <p className={`text-[11px] ${gpsAccuracyMeters <= 60 ? 'text-emerald-400' : 'text-amber-300/90'}`}>
-                {gpsAccuracyMeters <= 60
-                  ? `Sinal GPS preciso (±${gpsAccuracyMeters} m)`
-                  : `Sinal de rede aproximado (±${gpsAccuracyMeters} m) — digite o nome do local acima para cravar o endereço exato.`}
+            {hasSearchedEmpty && !isSearchingPlaces && (
+              <p className="text-[11px] text-zinc-500">
+                Nenhum ponto listado para essa busca — você pode digitar o nome do lugar abaixo ou arrastar o pin.
               </p>
             )}
 
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                step="any"
-                aria-label="Latitude"
-                value={lat}
-                onChange={(e) => {
-                  setLat(e.target.value);
-                  setGpsAccuracyMeters(null);
-                }}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:outline-none"
-              />
-              <input
-                type="number"
-                step="any"
-                aria-label="Longitude"
-                value={lng}
-                onChange={(e) => {
-                  setLng(e.target.value);
-                  setGpsAccuracyMeters(null);
-                }}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 focus:outline-none"
-              />
+            {/* Mini-mapa com Pin Arrastável para ajuste fino de poucos metros */}
+            <div className="overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900">
+              <div className="relative h-36 w-full">
+                <MapContainer
+                  center={[coords.lat, coords.lng]}
+                  zoom={18}
+                  zoomControl={false}
+                  attributionControl={false}
+                  className="h-full w-full"
+                >
+                  <TileLayer
+                    url={MINI_MAP_TILE_URL}
+                    subdomains={['0', '1', '2', '3']}
+                    maxZoom={21}
+                    className="atlas-tiles-google-dark"
+                  />
+                  <MiniMapSync
+                    lat={coords.lat}
+                    lng={coords.lng}
+                    onPickPoint={(pickedLat, pickedLng) => handleMiniMapPinAdjusted(pickedLat, pickedLng)}
+                  />
+                  <Marker
+                    position={[coords.lat, coords.lng]}
+                    draggable
+                    icon={draftPinIcon}
+                    eventHandlers={{
+                      dragend(event) {
+                        const marker = event.target as L.Marker;
+                        const pos = marker.getLatLng();
+                        handleMiniMapPinAdjusted(pos.lat, pos.lng);
+                      },
+                    }}
+                  />
+                </MapContainer>
+
+                <button
+                  type="button"
+                  onClick={onEnterFullMapAdjust}
+                  className="atlas-glass-subtle absolute top-2 right-2 z-[500] inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                >
+                  <Maximize2 className="size-3 text-rose-300" />
+                  Ajustar no mapa
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-zinc-800/80 bg-zinc-950/90 px-3 py-1.5 text-[11px] text-zinc-400">
+                <span>Arraste o pin para ajustar o ponto exato</span>
+                <span className="font-mono text-zinc-300">
+                  {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+                </span>
+              </div>
             </div>
           </div>
 
+          <div>
+            <label htmlFor="mem-title" className="mb-1 block text-xs font-medium text-zinc-300">
+              Título
+            </label>
+            <input
+              id="mem-title"
+              type="text"
+              required
+              maxLength={200}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={type === 'CAPSULE' ? 'Ex.: Leia quando voltarmos aqui' : 'Ex.: Nosso jantar de sexta'}
+              className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+            />
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="mem-place"
+                className="mb-1 flex items-center justify-between text-xs font-medium text-zinc-300"
+              >
+                <span>
+                  Local <span className="text-zinc-500">(editável)</span>
+                </span>
+                {isSuggestingPlace && <Loader2 className="size-3 animate-spin text-sky-400" />}
+              </label>
+              <input
+                id="mem-place"
+                type="text"
+                maxLength={255}
+                value={placeName}
+                onChange={(e) => {
+                  userEditedPlaceRef.current = true;
+                  setPlaceName(e.target.value);
+                }}
+                placeholder="Ex.: Restaurante Fasano"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+              />
+            </div>
+
             <div>
               <label htmlFor="mem-date" className="mb-1 block text-xs font-medium text-zinc-300">
                 Data do momento
@@ -503,20 +678,6 @@ export function CreateMemoryModal({
                 value={memoryDate}
                 onChange={(e) => setMemoryDate(e.target.value)}
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2 text-sm text-zinc-100 focus:border-zinc-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="mem-place" className="mb-1 block text-xs font-medium text-zinc-300">
-                Nome do lugar <span className="text-zinc-500">(opcional)</span>
-              </label>
-              <input
-                id="mem-place"
-                type="text"
-                maxLength={255}
-                value={placeName}
-                onChange={(e) => setPlaceName(e.target.value)}
-                placeholder="Ex.: Bistrô Parigi"
-                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
               />
             </div>
           </div>

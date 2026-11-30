@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type L from 'leaflet';
-import { Crosshair, Loader2, LocateFixed, Lock, MapPinOff, Minus, Plus, Sparkles, X } from 'lucide-react';
+import { Check, Crosshair, Loader2, LocateFixed, Lock, MapPinOff, Minus, Plus, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { Navigate } from 'react-router-dom';
@@ -11,10 +11,11 @@ import { formatDmsCoordinates } from '../../lib/geo.ts';
 import type { CoupleMeResponse, MemoryItem, MemoryType } from '../../types/api.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { GpsSimulatorPanel } from '../gps/GpsSimulatorPanel.tsx';
-import { type UserCoordinates, useUserLocation } from '../gps/useUserLocation.ts';
+import { type GeolocationStatus, type UserCoordinates, useUserLocation } from '../gps/useUserLocation.ts';
 import { ProfileModal } from '../profile/ProfileModal.tsx';
 import { CreateMemoryModal } from './CreateMemoryModal.tsx';
 import {
+  createDraftCreationPinIcon,
   createMemoryPinIcon,
   createRealUserLocationIcon,
   createSimulatedGpsIcon,
@@ -26,12 +27,7 @@ import { type BasemapStyle, type MapFilter, TopAtlasBar } from './TopAtlasBar.ts
 // Visão neutra do Brasil (Prioridade 2 de fallback — sem fixar em uma cidade arbitrária)
 const BRAZIL_NEUTRAL_CENTER: [number, number] = [-14.235, -51.925];
 const BRAZIL_NEUTRAL_ZOOM = 4;
-
-function resolveZoomForAccuracy(accuracyMeters: number): number {
-  if (accuracyMeters <= 75) return 17;
-  if (accuracyMeters <= 250) return 16;
-  return 15;
-}
+const MAX_VISUAL_ACCURACY_RADIUS_METERS = 1200;
 
 // Camadas Google Maps (Roadmap & Satélite Híbrido em pt-BR) + Esri Nocturne + OSM Ruas
 const GOOGLE_ROADMAP_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
@@ -42,6 +38,10 @@ const ESRI_DARK_LABELS_URL =
   'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
 const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
+function resolveZoomForAccuracy(accuracyMeters: number): number {
+  return accuracyMeters <= 50 ? 17 : 15;
+}
+
 interface FlyCommand {
   lat: number;
   lng: number;
@@ -51,18 +51,18 @@ interface FlyCommand {
 }
 
 interface MapInteractionsProps {
-  pickingPoint: boolean;
+  adjustingCreationPin: boolean;
   onMapRightClick: (lat: number, lng: number) => void;
-  onPointPicked: (lat: number, lng: number) => void;
+  onPointClickedForDraft: (lat: number, lng: number) => void;
   onViewportChanged: (lat: number, lng: number, zoom: number) => void;
   onCursorMoved: (lat: number, lng: number) => void;
   onUserDragged: () => void;
 }
 
 function MapInteractions({
-  pickingPoint,
+  adjustingCreationPin,
   onMapRightClick,
-  onPointPicked,
+  onPointClickedForDraft,
   onViewportChanged,
   onCursorMoved,
   onUserDragged,
@@ -76,8 +76,8 @@ function MapInteractions({
       onMapRightClick(event.latlng.lat, event.latlng.lng);
     },
     click(event) {
-      if (pickingPoint) {
-        onPointPicked(event.latlng.lat, event.latlng.lng);
+      if (adjustingCreationPin) {
+        onPointClickedForDraft(event.latlng.lat, event.latlng.lng);
       }
     },
     mousemove(event) {
@@ -102,7 +102,6 @@ function MapControllerBridge({
   simulatorEnabled,
   locationStatus,
   locationCoords,
-  locationHasError,
   memoriesLoading,
   memories,
 }: {
@@ -110,9 +109,8 @@ function MapControllerBridge({
   mapRef: React.RefObject<L.Map | null>;
   userHasDraggedRef: React.RefObject<boolean>;
   simulatorEnabled: boolean;
-  locationStatus: string;
+  locationStatus: GeolocationStatus;
   locationCoords: UserCoordinates | null;
-  locationHasError: boolean;
   memoriesLoading: boolean;
   memories: MemoryItem[];
 }) {
@@ -125,57 +123,48 @@ function MapControllerBridge({
     mapRef.current = map;
   }, [map, mapRef]);
 
-  // Centralização inicial + refinamento progressivo de alta precisão:
-  // 1) Se o Simulador GPS estiver ativo -> nunca puxa o mapa de volta.
-  // 2) Na primeira leitura (mesmo que seja Wi-Fi/rede) -> centraliza imediatamente; se segundos depois o
-  //    watchPosition entregar um fix muito mais preciso (ex.: 1400m -> 18m) e o usuário não arrastou o mapa,
-  //    aproxima suavemente para o quarteirão/estabelecimento exato (zoom 17).
-  // 3) Se negou/timeout/sem suporte -> Prioridade 1: memória mais recente; Prioridade 2: Brasil [-14.235, -51.925] zoom 4.
+  // Centralização inicial + refinamento suave nos primeiros segundos:
+  // - Primeira leitura válida: zoom 17 quando accuracy <= 50m, ou zoom 15 quando accuracy > 50m.
+  // - Se chegar leitura significativamente mais precisa em seguida e o usuário não arrastou o mapa:
+  //   reajusta suavemente a câmera para o ponto exato.
+  // - Em caso de erro de permissão/GPS: Prioridade 1 memória mais recente, Prioridade 2 visão neutra do Brasil.
   useEffect(() => {
     if (simulatorEnabled) {
       hasResolvedInitialCameraRef.current = true;
       return;
     }
 
-    if (locationStatus === 'granted' && locationCoords) {
+    if (locationCoords) {
       if (!hasResolvedInitialCameraRef.current) {
         hasResolvedInitialCameraRef.current = true;
-        bestCenteredAccuracyRef.current = locationCoords.accuracyMeters;
-        map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracyMeters), {
+        bestCenteredAccuracyRef.current = locationCoords.accuracy;
+        map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracy), {
           duration: 1.4,
         });
         return;
       }
 
-      const improvedSharply =
-        bestCenteredAccuracyRef.current > 45 && locationCoords.accuracyMeters <= bestCenteredAccuracyRef.current * 0.65;
+      const crossedIntoPrecise = bestCenteredAccuracyRef.current > 50 && locationCoords.accuracy <= 50;
+      const tightenedSignificantly =
+        bestCenteredAccuracyRef.current > 35 && locationCoords.accuracy <= bestCenteredAccuracyRef.current * 0.6;
 
-      if (improvedSharply && !userHasDraggedRef.current) {
-        bestCenteredAccuracyRef.current = locationCoords.accuracyMeters;
-        map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracyMeters), {
+      if ((crossedIntoPrecise || tightenedSignificantly) && !userHasDraggedRef.current) {
+        bestCenteredAccuracyRef.current = locationCoords.accuracy;
+        map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracy), {
           duration: 1.1,
         });
       }
       return;
     }
 
-    if (!hasResolvedInitialCameraRef.current && locationHasError && !memoriesLoading) {
+    if (!hasResolvedInitialCameraRef.current && locationStatus === 'error' && !memoriesLoading) {
       hasResolvedInitialCameraRef.current = true;
       const latestMemory = pickMostRecentMemory(memories);
       if (latestMemory) {
         map.flyTo([latestMemory.lat, latestMemory.lng], 14, { duration: 1.2 });
       }
     }
-  }, [
-    map,
-    userHasDraggedRef,
-    simulatorEnabled,
-    locationStatus,
-    locationCoords,
-    locationHasError,
-    memoriesLoading,
-    memories,
-  ]);
+  }, [map, userHasDraggedRef, simulatorEnabled, locationStatus, locationCoords, memoriesLoading, memories]);
 
   useEffect(() => {
     if (!target || target.seq === appliedSeqRef.current) return;
@@ -219,6 +208,7 @@ export function AtlasMapPage() {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [emptyHintDismissed, setEmptyHintDismissed] = useState(false);
   const [locationNoticeDismissed, setLocationNoticeDismissed] = useState(false);
+  const [lowAccuracyNoticeDismissed, setLowAccuracyNoticeDismissed] = useState(false);
 
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -234,16 +224,18 @@ export function AtlasMapPage() {
   const [zoomLevel, setZoomLevel] = useState(BRAZIL_NEUTRAL_ZOOM);
   const [flyTarget, setFlyTarget] = useState<FlyCommand | null>(null);
 
+  // Estado controlado da criação de memória / cápsula e ajuste fino do pin no mapa
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createSessionSeq, setCreateSessionSeq] = useState(0);
-  const [createInitialType, setCreateInitialType] = useState<MemoryType>('MEMORY');
-  const [pickingPointOnMap, setPickingPointOnMap] = useState(false);
+  const [reverseLookupSeq, setReverseLookupSeq] = useState(0);
+  const [draftType, setDraftType] = useState<MemoryType>('MEMORY');
+  const [adjustingPinOnMap, setAdjustingPinOnMap] = useState(false);
   const [draftCoords, setDraftCoords] = useState<{ lat: number; lng: number }>({
     lat: BRAZIL_NEUTRAL_CENTER[0],
     lng: BRAZIL_NEUTRAL_CENTER[1],
   });
 
-  // Simulador GPS (totalmente isolado do GPS real)
+  // Simulador GPS (pausa o watcher real enquanto estiver ativo)
   const [simulatorEnabled, setSimulatorEnabled] = useState(false);
   const [simulatedCoords, setSimulatedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const simulatorEnabledRef = useRef(false);
@@ -252,8 +244,10 @@ export function AtlasMapPage() {
     simulatorEnabledRef.current = simulatorEnabled;
   }, [simulatorEnabled]);
 
-  // Captura automática da geolocalização real do usuário ao abrir o mapa
-  const userLocation = useUserLocation(Boolean(isAuthenticated && user?.coupleId));
+  const userLocation = useUserLocation({
+    enabled: Boolean(isAuthenticated && user?.coupleId),
+    paused: simulatorEnabled,
+  });
 
   const coupleQuery = useQuery<CoupleMeResponse>({
     queryKey: ['couples', 'me'],
@@ -297,9 +291,10 @@ export function AtlasMapPage() {
 
   const realUserIcon = useMemo(() => createRealUserLocationIcon(), []);
   const simulatedIcon = useMemo(() => createSimulatedGpsIcon(), []);
+  const draftCreationPinIcon = useMemo(() => createDraftCreationPinIcon(draftType), [draftType]);
 
-  // Posição ativa considerada para distância/desbloqueio:
-  // Simulador tem prioridade absoluta quando ativo; caso contrário, usa o GPS real se disponível.
+  // Posição ativa considerada para distância/desbloqueio e check-in:
+  // Simulador tem prioridade absoluta quando ativo; caso contrário, usa o GPS real contínuo.
   const effectivePosition = useMemo<ActivePosition | null>(() => {
     if (simulatorEnabled && simulatedCoords) {
       return {
@@ -320,9 +315,10 @@ export function AtlasMapPage() {
 
   const openCreateAt = useCallback((lat: number, lng: number, preferredType: MemoryType = 'MEMORY') => {
     setDraftCoords({ lat, lng });
-    setCreateInitialType(preferredType);
+    setDraftType(preferredType);
     setCreateSessionSeq((prev) => prev + 1);
-    setPickingPointOnMap(false);
+    setReverseLookupSeq((prev) => prev + 1);
+    setAdjustingPinOnMap(false);
     setCreateModalOpen(true);
   }, []);
 
@@ -376,7 +372,7 @@ export function AtlasMapPage() {
       triggerFly(
         userLocation.coords.lat,
         userLocation.coords.lng,
-        resolveZoomForAccuracy(userLocation.coords.accuracyMeters),
+        resolveZoomForAccuracy(userLocation.coords.accuracy),
         1.4,
       );
       return;
@@ -384,27 +380,28 @@ export function AtlasMapPage() {
 
     userLocation.requestLocation((resolved) => {
       if (!simulatorEnabledRef.current) {
-        triggerFly(resolved.lat, resolved.lng, resolveZoomForAccuracy(resolved.accuracyMeters), 1.4);
+        triggerFly(resolved.lat, resolved.lng, resolveZoomForAccuracy(resolved.accuracy), 1.4);
       }
     });
   }
 
   function handleLocateMeClick() {
     setLocationNoticeDismissed(false);
+    setLowAccuracyNoticeDismissed(false);
     userHasDraggedRef.current = false;
 
     if (userLocation.coords && !simulatorEnabledRef.current) {
       triggerFly(
         userLocation.coords.lat,
         userLocation.coords.lng,
-        resolveZoomForAccuracy(userLocation.coords.accuracyMeters),
+        resolveZoomForAccuracy(userLocation.coords.accuracy),
         1.2,
       );
     }
 
     userLocation.requestLocation((fresh) => {
       if (!simulatorEnabledRef.current) {
-        triggerFly(fresh.lat, fresh.lng, resolveZoomForAccuracy(fresh.accuracyMeters), 1.2);
+        triggerFly(fresh.lat, fresh.lng, resolveZoomForAccuracy(fresh.accuracy), 1.2);
       }
     });
   }
@@ -521,28 +518,57 @@ export function AtlasMapPage() {
         onBasemapStyleChange={setBasemapStyle}
         onSelectMemoryFromIndex={handleSelectPin}
         onOpenProfileClick={() => setProfileModalOpen(true)}
-        onNewMemoryClick={() =>
-          openCreateAt(effectivePosition?.lat ?? mapCenter.lat, effectivePosition?.lng ?? mapCenter.lng, 'MEMORY')
-        }
+        onNewMemoryClick={() => {
+          const startLat = effectivePosition?.lat ?? mapCenter.lat;
+          const startLng = effectivePosition?.lng ?? mapCenter.lng;
+          openCreateAt(startLat, startLng, 'MEMORY');
+          triggerFly(startLat, startLng, 17, 1.0);
+        }}
         onRequestLogout={() => setLogoutModalOpen(true)}
       />
 
-      {/* Indicador discreto enquanto aguarda ou refina o sinal GPS (sem bloquear o mapa) */}
-      {(userLocation.isLoading || userLocation.isRefining) && !simulatorEnabled && !pickingPointOnMap && (
+      {/* Indicador sutil enquanto localiza ou refina sinal GPS (> 50m nos primeiros segundos) */}
+      {(userLocation.isLocating || userLocation.isRefining) && !simulatorEnabled && !adjustingPinOnMap && (
         <div className="pointer-events-none fixed inset-x-0 top-20 z-[915] flex justify-center px-4">
           <div className="atlas-glass-subtle inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs text-zinc-300">
             <Loader2 className="size-3.5 animate-spin text-sky-400" />
-            <span>
-              {userLocation.isLoading
-                ? 'Obtendo sua localização exata…'
-                : `Refinando precisão do GPS (±${userLocation.coords?.accuracyMeters ?? 0} m)…`}
-            </span>
+            <span>{userLocation.isLocating ? 'Obtendo sua localização…' : 'Refinando localização...'}</span>
+            {userLocation.accuracy !== null && (
+              <span className="font-mono text-[11px] text-zinc-400">±{userLocation.accuracy}m</span>
+            )}
           </div>
         </div>
       )}
 
-      {/* Aviso discreto e fechável quando a localização está desativada / indisponível */}
-      {userLocation.hasError && !locationNoticeDismissed && !simulatorEnabled && !pickingPointOnMap && (
+      {/* Aviso discreto quando após 10s a precisão continua > 150m (ex.: desktop sem GPS via IP) */}
+      {userLocation.isLowAccuracy &&
+        !lowAccuracyNoticeDismissed &&
+        !simulatorEnabled &&
+        !adjustingPinOnMap &&
+        !createModalOpen && (
+          <div className="pointer-events-none fixed inset-x-0 top-20 z-[915] flex justify-center px-4">
+            <div
+              role="status"
+              className="atlas-glass animate-vault-reveal pointer-events-auto inline-flex max-w-xl items-center gap-2.5 rounded-2xl px-3.5 py-2 text-xs text-zinc-300"
+            >
+              <Crosshair className="size-3.5 shrink-0 text-amber-400" />
+              <span>
+                Localização aproximada (dispositivo sem GPS). Você pode ajustar o pin ou buscar o nome do local.
+              </span>
+              <button
+                type="button"
+                onClick={() => setLowAccuracyNoticeDismissed(true)}
+                aria-label="Fechar aviso de precisão aproximada"
+                className="rounded-lg p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Aviso discreto e fechável quando a permissão de localização foi negada / falhou */}
+      {userLocation.hasError && !locationNoticeDismissed && !simulatorEnabled && !adjustingPinOnMap && (
         <div className="pointer-events-none fixed inset-x-0 top-20 z-[915] flex justify-center px-4">
           <div
             role="status"
@@ -569,12 +595,23 @@ export function AtlasMapPage() {
         </div>
       )}
 
-      {/* Mira ao escolher um ponto clicando no mapa */}
-      {pickingPointOnMap && (
-        <div className="pointer-events-none fixed inset-x-0 top-24 z-[930] flex justify-center px-4">
-          <div className="atlas-glass pointer-events-auto inline-flex items-center gap-2 rounded-full border-rose-400/40 px-4 py-2 text-xs text-zinc-100">
-            <Crosshair className="size-3.5 text-rose-400" />
-            <span>Clique no ponto exato do mapa onde isso aconteceu</span>
+      {/* Barra flutuante de ajuste fino do pin de criação no mapa em tela cheia (preserva os dados do modal) */}
+      {createModalOpen && adjustingPinOnMap && (
+        <div className="pointer-events-none fixed inset-x-0 top-20 z-[940] flex justify-center px-4">
+          <div className="atlas-glass animate-vault-reveal pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl border-rose-400/35 px-4 py-2.5 text-xs text-zinc-100">
+            <Crosshair className="size-4 shrink-0 text-rose-400" />
+            <span>Arraste o pin (ou clique no mapa) para cravar a mesa ou entrada exata</span>
+            <button
+              type="button"
+              onClick={() => {
+                setAdjustingPinOnMap(false);
+                setReverseLookupSeq((prev) => prev + 1);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-rose-300"
+            >
+              <Check className="size-3.5" />
+              Confirmar ponto
+            </button>
           </div>
         </div>
       )}
@@ -583,7 +620,7 @@ export function AtlasMapPage() {
       {!memoriesQuery.isLoading &&
         memories.length === 0 &&
         !createModalOpen &&
-        !pickingPointOnMap &&
+        !adjustingPinOnMap &&
         !emptyHintDismissed && (
           <div className="pointer-events-none fixed inset-x-0 bottom-16 z-[890] flex justify-center px-4">
             <section className="atlas-glass animate-vault-reveal pointer-events-auto relative w-full max-w-md rounded-2xl p-5">
@@ -635,12 +672,12 @@ export function AtlasMapPage() {
           </div>
         )}
 
-      {/* Mapa Tela Cheia 100vw x 100vh (inicia em visão neutra do Brasil antes do GPS resolver) */}
+      {/* Mapa Tela Cheia 100vw x 100vh */}
       <MapContainer
         center={BRAZIL_NEUTRAL_CENTER}
         zoom={BRAZIL_NEUTRAL_ZOOM}
         zoomControl={false}
-        className={`atlas-leaflet-map h-screen w-screen ${pickingPointOnMap ? 'cursor-crosshair' : ''}`}
+        className={`atlas-leaflet-map h-screen w-screen ${adjustingPinOnMap ? 'cursor-crosshair' : ''}`}
       >
         {basemapStyle === 'google-dark' ? (
           <TileLayer
@@ -705,9 +742,11 @@ export function AtlasMapPage() {
         )}
 
         <MapInteractions
-          pickingPoint={pickingPointOnMap}
+          adjustingCreationPin={createModalOpen && adjustingPinOnMap}
           onMapRightClick={(lat, lng) => openCreateAt(lat, lng, 'MEMORY')}
-          onPointPicked={(lat, lng) => openCreateAt(lat, lng, createInitialType)}
+          onPointClickedForDraft={(lat, lng) => {
+            setDraftCoords({ lat, lng });
+          }}
           onViewportChanged={(lat, lng, zoom) => {
             setMapCenter({ lat, lng });
             setZoomLevel(zoom);
@@ -724,24 +763,23 @@ export function AtlasMapPage() {
           simulatorEnabled={simulatorEnabled}
           locationStatus={userLocation.status}
           locationCoords={userLocation.coords}
-          locationHasError={userLocation.hasError}
           memoriesLoading={memoriesQuery.isLoading}
           memories={memories}
         />
 
-        {/* Halo de precisão e indicador discreto da posição real do usuário (ocultos no Simulador GPS) */}
+        {/* Círculo translúcido de precisão real (suavizado visualmente) + ponto azul do usuário */}
         {!simulatorEnabled && userLocation.coords && (
           <>
             <Circle
               center={[userLocation.coords.lat, userLocation.coords.lng]}
-              radius={Math.max(userLocation.coords.accuracyMeters, 8)}
+              radius={Math.min(Math.max(userLocation.coords.accuracy, 8), MAX_VISUAL_ACCURACY_RADIUS_METERS)}
               interactive={false}
               pathOptions={{
                 color: '#38BDF8',
-                weight: 1,
-                opacity: 0.35,
+                weight: 1.15,
+                opacity: userLocation.coords.accuracy <= 50 ? 0.42 : 0.28,
                 fillColor: '#38BDF8',
-                fillOpacity: 0.08,
+                fillOpacity: userLocation.coords.accuracy <= 50 ? 0.1 : 0.06,
               }}
             />
             <Marker
@@ -751,6 +789,32 @@ export function AtlasMapPage() {
               zIndexOffset={850}
             />
           </>
+        )}
+
+        {/* Pin de criação arrastável diretamente no mapa principal */}
+        {createModalOpen && (
+          <Marker
+            position={[draftCoords.lat, draftCoords.lng]}
+            draggable
+            icon={draftCreationPinIcon}
+            zIndexOffset={980}
+            eventHandlers={{
+              drag(event) {
+                const marker = event.target as L.Marker;
+                const pos = marker.getLatLng();
+                setDraftCoords({ lat: pos.lat, lng: pos.lng });
+              },
+              dragend(event) {
+                const marker = event.target as L.Marker;
+                const pos = marker.getLatLng();
+                setDraftCoords({ lat: pos.lat, lng: pos.lng });
+              },
+            }}
+          >
+            <Tooltip direction="top" offset={[0, -42]} className="atlas-pin-tooltip">
+              <span className="font-medium">Arraste para ajustar o local exato</span>
+            </Tooltip>
+          </Marker>
         )}
 
         {filteredMemories
@@ -841,13 +905,13 @@ export function AtlasMapPage() {
 
         <button
           type="button"
-          disabled={simulatorEnabled || userLocation.isLoading}
+          disabled={simulatorEnabled || userLocation.isLocating}
           onClick={handleLocateMeClick}
           title={
             simulatorEnabled
               ? 'Desative o Modo Simulador GPS para centralizar na sua localização real'
               : userLocation.coords
-                ? `Minha localização (±${userLocation.coords.accuracyMeters} m)`
+                ? `Minha localização (±${userLocation.coords.accuracy}m)`
                 : 'Minha localização'
           }
           aria-label="Minha localização"
@@ -859,7 +923,7 @@ export function AtlasMapPage() {
                 : 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100'
           }`}
         >
-          {userLocation.isLoading ? (
+          {userLocation.isLocating ? (
             <Loader2 className="size-3.5 animate-spin text-sky-400" />
           ) : (
             <LocateFixed className="size-3.5" />
@@ -889,7 +953,7 @@ export function AtlasMapPage() {
       <GpsSimulatorPanel
         enabled={simulatorEnabled}
         coords={simulatedCoords}
-        gpsLoading={userLocation.isLoading}
+        gpsLoading={userLocation.isLocating}
         onToggleSimulator={handleToggleSimulator}
         onCenterMarkerOnView={() =>
           setSimulatedCoords({
@@ -919,10 +983,15 @@ export function AtlasMapPage() {
       <CreateMemoryModal
         key={`create-${createSessionSeq}`}
         isOpen={createModalOpen}
-        initialCoords={draftCoords}
-        initialType={createInitialType}
+        isAdjustingOnFullMap={adjustingPinOnMap}
+        coords={draftCoords}
+        type={draftType}
+        reverseLookupSeq={reverseLookupSeq}
         userCoords={simulatorEnabled ? null : userLocation.coords}
-        isLocatingUser={userLocation.isLoading || userLocation.isRefining}
+        simulatorCoords={simulatorEnabled ? simulatedCoords : null}
+        isLocatingUser={userLocation.isLocating || userLocation.isRefining}
+        onTypeChange={setDraftType}
+        onCoordsChange={(lat, lng) => setDraftCoords({ lat, lng })}
         onRequestFreshGps={
           simulatorEnabled
             ? undefined
@@ -931,14 +1000,18 @@ export function AtlasMapPage() {
               }
         }
         onPreviewLocation={(lat, lng) => {
-          triggerFly(lat, lng, 17, 1.0);
+          triggerFly(lat, lng, 18, 0.9);
         }}
-        onClose={() => setCreateModalOpen(false)}
-        onRequestPickOnMap={() => {
+        onEnterFullMapAdjust={() => {
+          setAdjustingPinOnMap(true);
+          triggerFly(draftCoords.lat, draftCoords.lng, Math.max(zoomLevel, 18), 0.7);
+        }}
+        onClose={() => {
+          setAdjustingPinOnMap(false);
           setCreateModalOpen(false);
-          setPickingPointOnMap(true);
         }}
         onCreated={(created) => {
+          setAdjustingPinOnMap(false);
           setCreateModalOpen(false);
           void queryClient.invalidateQueries({ queryKey: ['memories'] });
           void queryClient.invalidateQueries({ queryKey: ['couples', 'me'] });
