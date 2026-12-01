@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { FramedPhoto } from '../../components/FramedPhoto.tsx';
 import {
   calculateDistanceMeters,
   formatDateTimeShort,
@@ -352,13 +353,14 @@ export function MemoryDrawer({
                         )}
 
                         {displayPhotoUrl && !isMediaPending && (
-                          <img
+                          <FramedPhoto
                             src={displayPhotoUrl}
                             alt={memory.title}
+                            positionX={currentMedia.positionX ?? 50}
+                            positionY={currentMedia.positionY ?? 50}
+                            zoom={currentMedia.zoom ?? 1}
                             onLoad={() => setLoadedImageId(currentMedia.id)}
-                            className={`h-full w-full object-cover transition-opacity duration-500 ${
-                              isImageReady ? 'opacity-100' : 'opacity-0'
-                            }`}
+                            className={`transition-opacity duration-500 ${isImageReady ? 'opacity-100' : 'opacity-0'}`}
                           />
                         )}
 

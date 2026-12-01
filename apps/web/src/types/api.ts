@@ -49,6 +49,9 @@ export interface MemoryMediaItem {
   status: MediaStatus;
   originalUrl: string;
   thumbnailUrl: string | null;
+  positionX?: number;
+  positionY?: number;
+  zoom?: number;
 }
 
 export interface MemoryItem {
@@ -89,6 +92,9 @@ export interface CreateMemoryPayload {
   media?: Array<{
     fileKey: string;
     mimeType: AllowedMediaMimeType;
+    positionX?: number;
+    positionY?: number;
+    zoom?: number;
   }>;
 }
 

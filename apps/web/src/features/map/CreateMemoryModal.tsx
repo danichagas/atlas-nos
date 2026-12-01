@@ -1,7 +1,31 @@
 import type L from 'leaflet';
-import { Crosshair, ImagePlus, Loader2, Lock, MapPin, Minus, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
-import { type ChangeEvent, type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Crosshair,
+  ImagePlus,
+  Loader2,
+  Lock,
+  MapPin,
+  Minus,
+  Move,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  type ChangeEvent,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
+import { FramedPhoto } from '../../components/FramedPhoto.tsx';
 import { ApiError, apiRequest, uploadFileToPresignedUrl } from '../../lib/api.ts';
 import { formatDistance, type GeocodedPlace, reverseGeocodePlace, searchPlaces } from '../../lib/geocoding.ts';
 import type {
@@ -116,10 +140,22 @@ export function CreateMemoryModal({
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [photoPositionX, setPhotoPositionX] = useState<number>(50);
+  const [photoPositionY, setPhotoPositionY] = useState<number>(50);
+  const [photoZoom, setPhotoZoom] = useState<number>(1);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoDragStateRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startPosX: number;
+    startPosY: number;
+  } | null>(null);
   const miniMapInstanceRef = useRef<L.Map | null>(null);
   const userEditedPlaceRef = useRef(false);
   const placeNameRef = useRef(placeName);
@@ -300,8 +336,74 @@ export function CreateMemoryModal({
     onEnterFullMapAdjust();
   }
 
+  function resetPhotoFraming() {
+    setPhotoPositionX(50);
+    setPhotoPositionY(50);
+    setPhotoZoom(1);
+    setIsDraggingPhoto(false);
+    photoDragStateRef.current = null;
+  }
+
+  function stepPhotoZoom(delta: number) {
+    setPhotoZoom((prev) => {
+      const next = Math.round((prev + delta) * 20) / 20;
+      return Math.min(2, Math.max(1, next));
+    });
+  }
+
+  function handlePhotoPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (submitting) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+    event.currentTarget.setPointerCapture(event.pointerId);
+    photoDragStateRef.current = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startPosX: photoPositionX,
+      startPosY: photoPositionY,
+    };
+    setIsDraggingPhoto(true);
+  }
+
+  function handlePhotoPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const activeDrag = photoDragStateRef.current;
+    if (!activeDrag || activeDrag.pointerId !== event.pointerId) return;
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const deltaX = event.clientX - activeDrag.startClientX;
+    const deltaY = event.clientY - activeDrag.startClientY;
+    const sensitivity = 100 / Math.max(1, photoZoom * 0.85);
+
+    const nextX = Math.min(
+      100,
+      Math.max(0, Math.round((activeDrag.startPosX - (deltaX / rect.width) * sensitivity) * 100) / 100),
+    );
+    const nextY = Math.min(
+      100,
+      Math.max(0, Math.round((activeDrag.startPosY - (deltaY / rect.height) * sensitivity) * 100) / 100),
+    );
+
+    setPhotoPositionX(nextX);
+    setPhotoPositionY(nextY);
+  }
+
+  function handlePhotoPointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    const activeDrag = photoDragStateRef.current;
+    if (!activeDrag || activeDrag.pointerId !== event.pointerId) return;
+
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    photoDragStateRef.current = null;
+    setIsDraggingPhoto(false);
+  }
+
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) return;
 
     if (!ALLOWED_TYPES.includes(file.type as AllowedMediaMimeType)) {
@@ -317,6 +419,7 @@ export function CreateMemoryModal({
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
+    resetPhotoFraming();
     setError(null);
   }
 
@@ -324,6 +427,7 @@ export function CreateMemoryModal({
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setSelectedFile(null);
     setPreviewUrl(null);
+    resetPhotoFraming();
     setUploadProgress(null);
   }
 
@@ -386,6 +490,9 @@ export function CreateMemoryModal({
           {
             fileKey: presigned.fileKey,
             mimeType: selectedFile.type as AllowedMediaMimeType,
+            positionX: Number(photoPositionX.toFixed(2)),
+            positionY: Number(photoPositionY.toFixed(2)),
+            zoom: Number(photoZoom.toFixed(2)),
           },
         ];
       }
@@ -828,21 +935,118 @@ export function CreateMemoryModal({
               Fotografia <span className="text-zinc-500">(JPEG, PNG ou WebP · máx. 10 MB)</span>
             </span>
 
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              disabled={submitting}
+              onChange={handleFileChange}
+              className="sr-only"
+            />
+
             {previewUrl && selectedFile ? (
-              <div className="relative overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-                <img src={previewUrl} alt="Pré-visualização" className="h-40 w-full object-cover" />
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={clearSelectedFile}
-                  className="absolute top-2 right-2 inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950/85 px-2.5 py-1 text-xs text-zinc-200 backdrop-blur-md transition hover:bg-zinc-900 disabled:cursor-not-allowed"
-                >
-                  <Trash2 className="size-3.5 text-rose-400" />
-                  Remover
-                </button>
+              <div className="overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950/90 shadow-inner">
+                <div className="p-2">
+                  <div
+                    onPointerDown={handlePhotoPointerDown}
+                    onPointerMove={handlePhotoPointerMove}
+                    onPointerUp={handlePhotoPointerEnd}
+                    onPointerCancel={handlePhotoPointerEnd}
+                    className={`relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-zinc-900 touch-none select-none ${
+                      isDraggingPhoto ? 'cursor-grabbing' : 'cursor-grab active:cursor-grabbing'
+                    }`}
+                  >
+                    <FramedPhoto
+                      src={previewUrl}
+                      alt="Pré-visualização do enquadramento"
+                      positionX={photoPositionX}
+                      positionY={photoPositionY}
+                      zoom={photoZoom}
+                    />
+
+                    <div className="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-950/80 px-2.5 py-1 text-[11px] text-zinc-200 backdrop-blur-md">
+                      <Move className="size-3.5 text-zinc-300" />
+                      <span>Arraste a foto para ajustar o enquadramento</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Controles discretos de zoom, centralização e troca/remoção */}
+                <div className="space-y-2.5 border-t border-zinc-800/90 bg-zinc-900/65 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting || photoZoom <= 1}
+                      onClick={() => stepPhotoZoom(-0.05)}
+                      aria-label="Diminuir zoom da foto"
+                      className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <ZoomOut className="size-3.5" />
+                    </button>
+
+                    <input
+                      type="range"
+                      min={1}
+                      max={2}
+                      step={0.05}
+                      disabled={submitting}
+                      value={photoZoom}
+                      aria-label="Zoom da fotografia"
+                      onChange={(e) => setPhotoZoom(Number(e.target.value))}
+                      className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-800 accent-zinc-200 disabled:cursor-not-allowed"
+                    />
+
+                    <button
+                      type="button"
+                      disabled={submitting || photoZoom >= 2}
+                      onClick={() => stepPhotoZoom(0.05)}
+                      aria-label="Aumentar zoom da foto"
+                      className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <ZoomIn className="size-3.5" />
+                    </button>
+
+                    <span className="w-11 shrink-0 text-right font-mono text-[11px] text-zinc-300">
+                      {photoZoom.toFixed(2)}x
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting || (photoPositionX === 50 && photoPositionY === 50 && photoZoom === 1)}
+                      onClick={resetPhotoFraming}
+                      className="cursor-pointer rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Centralizar
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-700/90 bg-zinc-950/90 px-2.5 py-1 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <ImagePlus className="size-3.5 text-zinc-300" />
+                        Trocar foto
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={clearSelectedFile}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950/90 px-2.5 py-1 text-xs font-medium text-rose-300 transition hover:border-rose-500/40 hover:bg-rose-500/10 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="size-3.5 text-rose-400" />
+                        Remover
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
                 {uploadProgress !== null && (
-                  <div className="border-t border-zinc-800 bg-zinc-950/95 px-3 py-2">
+                  <div className="border-t border-zinc-800 bg-zinc-950/95 px-3.5 py-2">
                     <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-300">
                       <span>Enviando diretamente ao cofre de mídia…</span>
                       <span className="font-mono">{uploadProgress}%</span>
@@ -857,16 +1061,15 @@ export function CreateMemoryModal({
                 )}
               </div>
             ) : (
-              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-zinc-950/60 px-4 py-4 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => fileInputRef.current?.click()}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-700 bg-zinc-950/60 px-4 py-4 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200 disabled:cursor-not-allowed"
+              >
                 <ImagePlus className="size-4 text-zinc-400" />
                 <span>Selecionar fotografia do dispositivo</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleFileChange}
-                  className="sr-only"
-                />
-              </label>
+              </button>
             )}
           </div>
 
