@@ -16,6 +16,15 @@ export class MemoryMediaItemResponseDto {
 
   @ApiProperty({ type: String, nullable: true, description: 'URL pública da thumbnail em WebP (quando processada)' })
   thumbnailUrl!: string | null;
+
+  @ApiProperty({ example: 50, minimum: 0, maximum: 100 })
+  positionX!: number;
+
+  @ApiProperty({ example: 50, minimum: 0, maximum: 100 })
+  positionY!: number;
+
+  @ApiProperty({ example: 1, minimum: 1, maximum: 2 })
+  zoom!: number;
 }
 
 export class MemoryItemResponseDto {

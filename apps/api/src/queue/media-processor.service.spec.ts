@@ -125,4 +125,47 @@ describe('MediaProcessorService', () => {
     const processor = new MediaProcessorService(prisma, storage);
     await expect(processor.processMediaJob({ mediaId, originalKey })).rejects.toThrow();
   });
+
+  it('preserva a proporção original em fotos verticais (retrato) sem corte destrutivo', async () => {
+    const portraitJpg = await sharp({
+      create: {
+        width: 900,
+        height: 1600,
+        channels: 3,
+        background: { r: 180, g: 90, b: 110 },
+      },
+    })
+      .jpeg()
+      .toBuffer();
+
+    let generatedBuffer: Buffer | null = null;
+    const storage = {
+      extractCoupleFromOriginalKey: vi.fn().mockReturnValue({
+        coupleId,
+        fileUuid: '22222222-2222-4222-8222-222222222222',
+      }),
+      getObjectBuffer: vi.fn().mockResolvedValue(portraitJpg),
+      buildThumbnailKey: vi.fn().mockReturnValue(`thumbnails/${coupleId}/33333333-3333-4333-8333-333333333333.webp`),
+      putObjectBuffer: vi.fn(async (_key: string, body: Buffer) => {
+        generatedBuffer = body;
+      }),
+    } as unknown as StorageService;
+
+    const prisma = {
+      media: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: mediaId,
+          memory: { coupleId, type: MemoryType.MEMORY, isUnlocked: true },
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    } as unknown as PrismaService;
+
+    const processor = new MediaProcessorService(prisma, storage);
+    await processor.processMediaJob({ mediaId, originalKey });
+
+    const meta = await sharp(generatedBuffer!).metadata();
+    expect(meta.width).toBe(400);
+    expect(meta.height).toBe(711);
+  });
 });

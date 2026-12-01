@@ -154,6 +154,9 @@ export class MemoriesService {
             memoryId: memoryRow.id,
             originalKey: item.fileKey,
             mimeType: item.mimeType,
+            positionX: item.positionX ?? 50,
+            positionY: item.positionY ?? 50,
+            zoom: item.zoom ?? 1,
             status: MediaStatus.PENDING,
           },
         });
@@ -386,6 +389,9 @@ export class MemoriesService {
         status: item.status,
         originalUrl: await this.storageService.createPresignedDownloadUrl(item.originalKey),
         thumbnailUrl: item.thumbnailKey ? this.storageService.getPublicThumbnailUrl(item.thumbnailKey) : null,
+        positionX: item.positionX ?? 50,
+        positionY: item.positionY ?? 50,
+        zoom: item.zoom ?? 1,
       })),
     );
   }

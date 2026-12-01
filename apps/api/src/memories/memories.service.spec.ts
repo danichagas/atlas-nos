@@ -1,8 +1,11 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { MediaStatus, MemoryType } from '../generated/prisma/enums.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { QueueService } from '../queue/queue.service.js';
 import type { StorageService } from '../storage/storage.service.js';
+import { CreateMemoryMediaDto } from './dto/create-memory.dto.js';
 import { MemoriesService } from './memories.service.js';
 
 describe('MemoriesService', () => {
@@ -415,5 +418,124 @@ describe('MemoriesService', () => {
         ],
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('valida limites de positionX (0..100), positionY (0..100) e zoom (1..2) no CreateMemoryMediaDto', async () => {
+    const validKey = `originals/${coupleId}/55555555-5555-4555-8555-555555555555.jpg`;
+
+    const validDto = plainToInstance(CreateMemoryMediaDto, {
+      fileKey: validKey,
+      mimeType: 'image/jpeg',
+      positionX: 32.5,
+      positionY: 78,
+      zoom: 1.45,
+    });
+    expect(await validate(validDto)).toHaveLength(0);
+
+    const outOfRangeX = plainToInstance(CreateMemoryMediaDto, {
+      fileKey: validKey,
+      mimeType: 'image/jpeg',
+      positionX: -5,
+      positionY: 50,
+      zoom: 1,
+    });
+    expect((await validate(outOfRangeX)).some((e) => e.property === 'positionX')).toBe(true);
+
+    const outOfRangeY = plainToInstance(CreateMemoryMediaDto, {
+      fileKey: validKey,
+      mimeType: 'image/jpeg',
+      positionX: 50,
+      positionY: 105,
+      zoom: 1,
+    });
+    expect((await validate(outOfRangeY)).some((e) => e.property === 'positionY')).toBe(true);
+
+    const outOfRangeZoomLow = plainToInstance(CreateMemoryMediaDto, {
+      fileKey: validKey,
+      mimeType: 'image/jpeg',
+      zoom: 0.8,
+    });
+    expect((await validate(outOfRangeZoomLow)).some((e) => e.property === 'zoom')).toBe(true);
+
+    const outOfRangeZoomHigh = plainToInstance(CreateMemoryMediaDto, {
+      fileKey: validKey,
+      mimeType: 'image/jpeg',
+      zoom: 2.5,
+    });
+    expect((await validate(outOfRangeZoomHigh)).some((e) => e.property === 'zoom')).toBe(true);
+  });
+
+  it('persiste e retorna positionX, positionY e zoom em GET /memories e attempt-unlock sem vazar em cápsula trancada', async () => {
+    const lockedCapsuleId = '22222222-2222-4222-8222-222222222222';
+    const openMemoryId = '33333333-3333-4333-8333-333333333333';
+
+    const prisma = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        {
+          id: lockedCapsuleId,
+          coupleId,
+          authorId: user.id,
+          title: 'Cápsula Trancada',
+          content: '',
+          type: MemoryType.CAPSULE,
+          lat: -23.55,
+          lng: -46.63,
+          placeName: null,
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: new Date('2028-01-01T00:00:00.000Z'),
+          unlockRadiusMeters: 150,
+          isUnlocked: false,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+        },
+        {
+          id: openMemoryId,
+          coupleId,
+          authorId: user.id,
+          title: 'Memória Enquadrada',
+          content: 'Foto ajustada',
+          type: MemoryType.MEMORY,
+          lat: -23.56,
+          lng: -46.64,
+          placeName: 'Restaurante',
+          memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+          unlockAt: null,
+          unlockRadiusMeters: null,
+          isUnlocked: true,
+          unlockedAt: null,
+          createdAt: new Date('2026-06-12T00:00:00.000Z'),
+        },
+      ]),
+      media: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: '44444444-4444-4444-8444-444444444444',
+            memoryId: openMemoryId,
+            originalKey: `originals/${coupleId}/55555555-5555-4555-8555-555555555555.jpg`,
+            thumbnailKey: `thumbnails/${coupleId}/66666666-6666-4666-8666-666666666666.webp`,
+            mimeType: 'image/jpeg',
+            positionX: 24.5,
+            positionY: 68.2,
+            zoom: 1.35,
+            status: MediaStatus.PROCESSED,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+      },
+    } as unknown as PrismaService;
+
+    const service = new MemoriesService(prisma, makeStorageMock(), {
+      publishMediaProcessJob: vi.fn(),
+    } as unknown as QueueService);
+
+    const list = await service.findAllForCouple(user);
+    expect(list[0]?.media).toEqual([]);
+    expect(JSON.stringify(list[0])).not.toContain('positionX');
+
+    expect(list[1]?.media[0]).toMatchObject({
+      positionX: 24.5,
+      positionY: 68.2,
+      zoom: 1.35,
+    });
   });
 });

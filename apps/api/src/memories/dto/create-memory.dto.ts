@@ -36,6 +36,45 @@ export class CreateMemoryMediaDto {
     message: 'mimeType deve ser um de: image/jpeg, image/png, image/webp',
   })
   mimeType!: AllowedMediaMimeType;
+
+  @ApiPropertyOptional({
+    example: 50,
+    minimum: 0,
+    maximum: 100,
+    default: 50,
+    description: 'Posição horizontal do enquadramento em porcentagem (0 a 100)',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  positionX?: number;
+
+  @ApiPropertyOptional({
+    example: 50,
+    minimum: 0,
+    maximum: 100,
+    default: 50,
+    description: 'Posição vertical do enquadramento em porcentagem (0 a 100)',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  positionY?: number;
+
+  @ApiPropertyOptional({
+    example: 1,
+    minimum: 1,
+    maximum: 2,
+    default: 1,
+    description: 'Fator de zoom do enquadramento (1 a 2)',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  @Max(2)
+  zoom?: number;
 }
 
 export class CreateMemoryDto {

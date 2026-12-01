@@ -7,6 +7,9 @@ export interface RawMediaRecord {
   originalKey: string;
   thumbnailKey: string | null;
   mimeType: string;
+  positionX?: number;
+  positionY?: number;
+  zoom?: number;
   status: MediaStatus;
   createdAt: Date;
 }

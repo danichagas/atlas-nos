@@ -78,6 +78,9 @@ model Media {
   originalKey  String
   thumbnailKey String?
   mimeType     String
+  positionX    Float       @default(50)
+  positionY    Float       @default(50)
+  zoom         Float       @default(1)
   status       MediaStatus @default(PENDING)
   createdAt    DateTime    @default(now())
 
