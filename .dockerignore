@@ -1,0 +1,39 @@
+# Dependências e artefatos de build locais
+node_modules
+**/node_modules
+dist
+**/dist
+build
+coverage
+.turbo
+.vite
+*.tsbuildinfo
+
+# Controle de versão, IDEs e regras locais
+.git
+.gitignore
+.vscode
+.idea
+.gemini
+.agent
+.agents
+GEMINI.md
+AGENTS.md
+CLAUDE.md
+README.md
+
+# Segredos, variáveis locais e logs (mantém apenas .env.example se necessário)
+.env
+.env.*
+*.env
+*.local
+!*.env.example
+secrets
+uploads
+logs
+*.log
+
+# Front-end e infraestrutura de dev não são necessários na imagem de produção da API
+apps/web
+infra
+docker-compose.yml
