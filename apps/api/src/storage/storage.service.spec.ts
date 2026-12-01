@@ -3,7 +3,7 @@ import type { ConfigService } from '@nestjs/config';
 import type { EnvironmentVariables } from '../config/env.validation.js';
 import { StorageService } from './storage.service.js';
 
-function makeConfig(): ConfigService<EnvironmentVariables, true> {
+function makeConfig(overrides: Record<string, unknown> = {}): ConfigService<EnvironmentVariables, true> {
   const values: Record<string, unknown> = {
     S3_ENDPOINT: 'http://localhost:9000',
     S3_REGION: 'us-east-1',
@@ -13,6 +13,7 @@ function makeConfig(): ConfigService<EnvironmentVariables, true> {
     S3_FORCE_PATH_STYLE: true,
     S3_PUBLIC_PREFIX: 'thumbnails',
     S3_PUBLIC_URL: 'http://localhost:9000/atlas-media',
+    ...overrides,
   };
   return {
     get: (key: string) => values[key],
@@ -102,5 +103,24 @@ describe('StorageService', () => {
     expect(destroyMock).toHaveBeenCalledTimes(2);
 
     service.onModuleDestroy();
+  });
+
+  it('gera Presigned GET URL temporária para thumbnailKey quando S3_PUBLIC_URL não está definida (bucket privado)', async () => {
+    const privateBucketService = new StorageService(
+      makeConfig({
+        S3_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+        S3_FORCE_PATH_STYLE: false,
+        S3_PUBLIC_URL: null,
+      }),
+    );
+
+    const thumbKey = `thumbnails/${coupleId}/33333333-3333-4333-8333-333333333333.webp`;
+    const resolved = await privateBucketService.resolveThumbnailUrl(thumbKey);
+
+    expect(resolved).toContain(thumbKey);
+    expect(resolved).toContain('X-Amz-Signature=');
+    expect(resolved).toContain('X-Amz-Expires=900');
+
+    privateBucketService.onModuleDestroy();
   });
 });

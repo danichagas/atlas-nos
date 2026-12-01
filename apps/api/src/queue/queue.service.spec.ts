@@ -3,7 +3,7 @@ import type { Channel, ConsumeMessage } from 'amqplib';
 import type { EnvironmentVariables } from '../config/env.validation.js';
 import type { MediaProcessorService } from './media-processor.service.js';
 import { MAX_MEDIA_PROCESS_RETRIES, MEDIA_PROCESS_QUEUE } from './queue.constants.js';
-import { QueueService } from './queue.service.js';
+import { QueueService, resolveAmqpSocketOptions } from './queue.service.js';
 
 describe('QueueService retry & DLQ handling', () => {
   const config = {
@@ -74,5 +74,22 @@ describe('QueueService retry & DLQ handling', () => {
     expect(markMediaFailed).toHaveBeenCalledWith('m1');
     expect(channelMock.nack).toHaveBeenCalledWith(msg, false, false);
     expect(channelMock.sendToQueue).not.toHaveBeenCalled();
+  });
+
+  it('configura TLS SNI para amqps:// (CloudAMQP) e enfileira em memória sem derrubar HTTP quando canal reconecta', async () => {
+    expect(resolveAmqpSocketOptions('amqp://atlas:atlas@localhost:5672')).toBeUndefined();
+    expect(resolveAmqpSocketOptions('amqps://user:pass@toucan.rmq.cloudamqp.com/vhost')).toEqual({
+      servername: 'toucan.rmq.cloudamqp.com',
+    });
+
+    const service = new QueueService(config, {} as MediaProcessorService);
+    expect(() =>
+      service.publishMediaProcessJob({
+        mediaId: 'm-offline',
+        originalKey: 'originals/a/b.jpg',
+      }),
+    ).not.toThrow();
+
+    await service.onModuleDestroy();
   });
 });

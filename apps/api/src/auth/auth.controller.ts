@@ -53,8 +53,8 @@ export class AuthController {
   @ApiOperation({ summary: 'Retorna os dados do usuário autenticado' })
   @ApiOkResponse({ type: UserProfileDto })
   @ApiUnauthorizedResponse({ description: 'Token ausente ou inválido' })
-  me(@CurrentUser() user: AuthenticatedUser): UserProfileDto {
-    return user;
+  me(@CurrentUser() user: AuthenticatedUser): Promise<UserProfileDto> {
+    return this.authService.resolveUserProfile(user);
   }
 
   @ApiBearerAuth()

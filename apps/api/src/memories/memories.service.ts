@@ -383,16 +383,26 @@ export class MemoriesService {
 
   private async resolveMediaUrls(mediaList: RawMediaRecord[]): Promise<MemoryMediaItemResponseDto[]> {
     return Promise.all(
-      mediaList.map(async (item) => ({
-        id: item.id,
-        mimeType: item.mimeType,
-        status: item.status,
-        originalUrl: await this.storageService.createPresignedDownloadUrl(item.originalKey),
-        thumbnailUrl: item.thumbnailKey ? this.storageService.getPublicThumbnailUrl(item.thumbnailKey) : null,
-        positionX: item.positionX ?? 50,
-        positionY: item.positionY ?? 50,
-        zoom: item.zoom ?? 1,
-      })),
+      mediaList.map(async (item) => {
+        let thumbnailUrl: string | null = null;
+        if (item.thumbnailKey) {
+          thumbnailUrl =
+            typeof this.storageService.resolveThumbnailUrl === 'function'
+              ? await this.storageService.resolveThumbnailUrl(item.thumbnailKey)
+              : this.storageService.getPublicThumbnailUrl(item.thumbnailKey);
+        }
+
+        return {
+          id: item.id,
+          mimeType: item.mimeType,
+          status: item.status,
+          originalUrl: await this.storageService.createPresignedDownloadUrl(item.originalKey),
+          thumbnailUrl,
+          positionX: item.positionX ?? 50,
+          positionY: item.positionY ?? 50,
+          zoom: item.zoom ?? 1,
+        };
+      }),
     );
   }
 }

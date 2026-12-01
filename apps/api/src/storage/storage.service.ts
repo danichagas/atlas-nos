@@ -43,12 +43,13 @@ export class StorageService implements OnModuleDestroy {
   private readonly s3: S3Client;
   private readonly bucket: string;
   private readonly publicPrefix: string;
-  private readonly publicBaseUrl: string;
+  private readonly publicBaseUrl: string | null;
 
   constructor(config: ConfigService<EnvironmentVariables, true>) {
     this.bucket = config.get('S3_BUCKET', { infer: true });
     this.publicPrefix = config.get('S3_PUBLIC_PREFIX', { infer: true }).replace(/^\/+|\/+$/g, '');
-    this.publicBaseUrl = config.get('S3_PUBLIC_URL', { infer: true }).replace(/\/+$/, '');
+    const configuredPublicUrl = config.get('S3_PUBLIC_URL', { infer: true });
+    this.publicBaseUrl = configuredPublicUrl ? configuredPublicUrl.replace(/\/+$/, '') : null;
 
     this.s3 = new S3Client({
       endpoint: config.get('S3_ENDPOINT', { infer: true }),
@@ -130,7 +131,32 @@ export class StorageService implements OnModuleDestroy {
   }
 
   getPublicThumbnailUrl(thumbnailKey: string): string {
-    return `${this.publicBaseUrl}/${thumbnailKey.replace(/^\/+/, '')}`;
+    const normalized = thumbnailKey.replace(/^\/+/, '');
+    if (!this.publicBaseUrl) {
+      return `s3://${normalized}`;
+    }
+    return `${this.publicBaseUrl}/${normalized}`;
+  }
+
+  /**
+   * Retorna a URL pública quando `S3_PUBLIC_URL` está configurada; caso contrário,
+   * gera uma Presigned GET URL temporária (suportando buckets 100% privados em produção).
+   */
+  async resolveThumbnailUrl(thumbnailKey: string): Promise<string> {
+    const normalized = thumbnailKey.replace(/^\/+/, '');
+    if (this.publicBaseUrl) {
+      return `${this.publicBaseUrl}/${normalized}`;
+    }
+    return this.createPresignedDownloadUrl(normalized);
+  }
+
+  async resolveStoredAvatarUrl(avatarUrl: string | null | undefined): Promise<string | null> {
+    if (!avatarUrl) return null;
+    if (avatarUrl.startsWith('s3://')) {
+      const key = avatarUrl.slice('s3://'.length).replace(/^\/+/, '');
+      return key ? this.resolveThumbnailUrl(key) : null;
+    }
+    return avatarUrl;
   }
 
   buildThumbnailKey(coupleId: string, fileUuid = randomUUID()): string {
@@ -143,6 +169,11 @@ export class StorageService implements OnModuleDestroy {
 
   extractManagedPublicKey(publicUrl: string | null | undefined): string | null {
     if (!publicUrl) return null;
+    if (publicUrl.startsWith('s3://')) {
+      const key = publicUrl.slice('s3://'.length).trim().replace(/^\/+/, '');
+      return key || null;
+    }
+    if (!this.publicBaseUrl) return null;
     const prefix = `${this.publicBaseUrl}/`;
     if (!publicUrl.startsWith(prefix)) return null;
     const key = publicUrl.slice(prefix.length).trim();

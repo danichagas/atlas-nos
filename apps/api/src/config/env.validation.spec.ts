@@ -49,4 +49,23 @@ describe('validateEnv', () => {
       }),
     ).toThrow(/padrão de desenvolvimento não pode ser usada em produção/);
   });
+
+  it('permite S3_PUBLIC_URL opcional (null quando ausente), normaliza CORS_ORIGINS e aceita fallback MINIO_*', () => {
+    const env = validateEnv({
+      DATABASE_URL: 'postgresql://produser:prodpass@ep-neon.aws.neon.tech:5432/atlas?sslmode=require',
+      RABBITMQ_URL: 'amqps://user:pass@woodpecker.rmq.cloudamqp.com/vhost',
+      MINIO_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+      MINIO_ROOT_USER: 'r2-access-key',
+      MINIO_ROOT_PASSWORD: 'r2-secret-key-production',
+      MINIO_BUCKET: 'atlas-prod',
+      S3_FORCE_PATH_STYLE: 'false',
+      CORS_ORIGINS: 'http://localhost:5173, https://atlas-nos.vercel.app/',
+    });
+
+    expect(env.S3_PUBLIC_URL).toBeNull();
+    expect(env.S3_FORCE_PATH_STYLE).toBe(false);
+    expect(env.S3_ENDPOINT).toBe('https://account.r2.cloudflarestorage.com');
+    expect(env.S3_BUCKET).toBe('atlas-prod');
+    expect(env.CORS_ORIGINS).toEqual(['http://localhost:5173', 'https://atlas-nos.vercel.app']);
+  });
 });

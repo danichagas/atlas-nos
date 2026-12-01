@@ -160,7 +160,24 @@ export class AuthService {
         : []),
     ]);
 
+    if (updated.avatarUrl?.startsWith('s3://')) {
+      return {
+        ...updated,
+        avatarUrl: await this.storageService.resolveStoredAvatarUrl(updated.avatarUrl),
+      };
+    }
+
     return updated;
+  }
+
+  async resolveUserProfile(user: AuthenticatedUser): Promise<UserProfileDto> {
+    if (user.avatarUrl?.startsWith('s3://')) {
+      return {
+        ...user,
+        avatarUrl: await this.storageService.resolveStoredAvatarUrl(user.avatarUrl),
+      };
+    }
+    return user;
   }
 
   async removeAvatar(userId: string): Promise<UserProfileDto> {
@@ -187,10 +204,11 @@ export class AuthService {
   }
 
   private async buildAuthResponse(user: AuthenticatedUser): Promise<AuthResponseDto> {
+    const resolvedUser = await this.resolveUserProfile(user);
     const accessToken = await this.jwtService.signAsync({
       sub: user.id,
       email: user.email,
     });
-    return { accessToken, user };
+    return { accessToken, user: resolvedUser };
   }
 }

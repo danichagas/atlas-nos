@@ -31,7 +31,7 @@ export interface EnvironmentVariables {
   S3_BUCKET: string;
   S3_FORCE_PATH_STYLE: boolean;
   S3_PUBLIC_PREFIX: string;
-  S3_PUBLIC_URL: string;
+  S3_PUBLIC_URL: string | null;
 }
 
 type RawEnv = Record<string, unknown>;
@@ -41,20 +41,26 @@ class EnvReader {
 
   constructor(private readonly raw: RawEnv) {}
 
-  private read(key: string, fallback?: string): string | undefined {
+  private read(key: string, fallback?: string, aliasKeys: string[] = []): string | undefined {
     const value = this.raw[key];
     if (typeof value === 'string' && value.trim() !== '') return value.trim();
+
+    for (const alias of aliasKeys) {
+      const aliasVal = this.raw[alias];
+      if (typeof aliasVal === 'string' && aliasVal.trim() !== '') return aliasVal.trim();
+    }
+
     if (fallback !== undefined) return fallback;
     this.errors.push(`${key} é obrigatória`);
     return undefined;
   }
 
-  string(key: string, fallback?: string): string {
-    return this.read(key, fallback) ?? '';
+  string(key: string, fallback?: string, aliasKeys: string[] = []): string {
+    return this.read(key, fallback, aliasKeys) ?? '';
   }
 
-  url(key: string, protocols: string[], fallback?: string): string {
-    const value = this.read(key, fallback);
+  url(key: string, protocols: string[], fallback?: string, aliasKeys: string[] = []): string {
+    const value = this.read(key, fallback, aliasKeys);
     if (value === undefined) return '';
     try {
       const { protocol } = new URL(value);
@@ -65,6 +71,23 @@ class EnvReader {
       this.errors.push(`${key} não é uma URL válida`);
     }
     return value;
+  }
+
+  optionalUrl(key: string, protocols: string[]): string | null {
+    const rawValue = this.raw[key];
+    if (typeof rawValue !== 'string' || rawValue.trim() === '') {
+      return null;
+    }
+    const value = rawValue.trim();
+    try {
+      const { protocol } = new URL(value);
+      if (!protocols.includes(protocol)) {
+        this.errors.push(`${key} deve usar o protocolo ${protocols.join(' ou ')} (recebido: ${protocol})`);
+      }
+    } catch {
+      this.errors.push(`${key} não é uma URL válida`);
+    }
+    return value.replace(/\/+$/, '');
   }
 
   port(key: string, fallback?: string): number {
@@ -106,6 +129,7 @@ class EnvReader {
       return items;
     }
 
+    const normalized: string[] = [];
     for (const origin of items) {
       if (origin === '*') {
         this.errors.push(`${key} não permite wildcard "*" quando credentials está habilitado`);
@@ -115,13 +139,15 @@ class EnvReader {
         const parsed = new URL(origin);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
           this.errors.push(`${key} contém origem com protocolo inválido (${origin})`);
+          continue;
         }
+        normalized.push(parsed.origin);
       } catch {
         this.errors.push(`${key} contém origem inválida (${origin})`);
       }
     }
 
-    return items;
+    return normalized;
   }
 
   jwtSecret(nodeEnv: NodeEnv): string {
@@ -163,14 +189,14 @@ export function validateEnv(raw: RawEnv): EnvironmentVariables {
     DATABASE_URL: env.url('DATABASE_URL', ['postgres:', 'postgresql:']),
     RABBITMQ_URL: env.url('RABBITMQ_URL', ['amqp:', 'amqps:']),
 
-    S3_ENDPOINT: env.url('S3_ENDPOINT', ['http:', 'https:']),
+    S3_ENDPOINT: env.url('S3_ENDPOINT', ['http:', 'https:'], undefined, ['MINIO_ENDPOINT']),
     S3_REGION: env.string('S3_REGION', 'us-east-1'),
-    S3_ACCESS_KEY: env.string('S3_ACCESS_KEY'),
-    S3_SECRET_KEY: env.string('S3_SECRET_KEY'),
-    S3_BUCKET: env.string('S3_BUCKET'),
+    S3_ACCESS_KEY: env.string('S3_ACCESS_KEY', undefined, ['MINIO_ROOT_USER']),
+    S3_SECRET_KEY: env.string('S3_SECRET_KEY', undefined, ['MINIO_ROOT_PASSWORD']),
+    S3_BUCKET: env.string('S3_BUCKET', undefined, ['MINIO_BUCKET']),
     S3_FORCE_PATH_STYLE: env.boolean('S3_FORCE_PATH_STYLE', 'true'),
-    S3_PUBLIC_PREFIX: env.string('S3_PUBLIC_PREFIX', 'thumbnails'),
-    S3_PUBLIC_URL: env.url('S3_PUBLIC_URL', ['http:', 'https:']),
+    S3_PUBLIC_PREFIX: env.string('S3_PUBLIC_PREFIX', 'thumbnails', ['MINIO_PUBLIC_PREFIX']),
+    S3_PUBLIC_URL: env.optionalUrl('S3_PUBLIC_URL', ['http:', 'https:']),
   };
 
   if (nodeEnv === 'production') {
