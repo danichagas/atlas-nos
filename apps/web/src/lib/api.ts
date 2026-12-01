@@ -1,6 +1,67 @@
 import { env } from '../config/env.ts';
 
 const TOKEN_STORAGE_KEY = 'atlas-nos:access-token';
+const COLD_START_THRESHOLD_MS = 3500;
+
+let hasServerRespondedOnce = false;
+let inFlightInitialRequests = 0;
+let coldStartSlow = false;
+let coldStartTimer: number | null = null;
+const coldStartSubscribers = new Set<() => void>();
+
+function setColdStartSlow(next: boolean): void {
+  if (coldStartSlow === next) return;
+  coldStartSlow = next;
+  for (const listener of coldStartSubscribers) {
+    listener();
+  }
+}
+
+function trackInitialRequestStart(): void {
+  if (hasServerRespondedOnce) return;
+  inFlightInitialRequests += 1;
+  if (coldStartTimer === null && typeof window !== 'undefined') {
+    coldStartTimer = window.setTimeout(() => {
+      coldStartTimer = null;
+      if (!hasServerRespondedOnce && inFlightInitialRequests > 0) {
+        setColdStartSlow(true);
+      }
+    }, COLD_START_THRESHOLD_MS);
+  }
+}
+
+function trackInitialRequestEnd(receivedHttpResponse: boolean): void {
+  if (receivedHttpResponse) {
+    hasServerRespondedOnce = true;
+    inFlightInitialRequests = 0;
+    if (coldStartTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(coldStartTimer);
+      coldStartTimer = null;
+    }
+    setColdStartSlow(false);
+    return;
+  }
+
+  inFlightInitialRequests = Math.max(0, inFlightInitialRequests - 1);
+  if (inFlightInitialRequests === 0) {
+    if (coldStartTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(coldStartTimer);
+      coldStartTimer = null;
+    }
+    setColdStartSlow(false);
+  }
+}
+
+export function subscribeColdStartStatus(listener: () => void): () => void {
+  coldStartSubscribers.add(listener);
+  return () => {
+    coldStartSubscribers.delete(listener);
+  };
+}
+
+export function getColdStartStatusSnapshot(): boolean {
+  return coldStartSlow;
+}
 
 export function getStoredToken(): string | null {
   try {
@@ -68,12 +129,21 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const response = await fetch(`${env.apiUrl}${normalizedPath}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal,
-  });
+  trackInitialRequestStart();
+
+  let response: Response;
+  try {
+    response = await fetch(`${env.apiUrl}${normalizedPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
+    });
+    trackInitialRequestEnd(true);
+  } catch (networkError) {
+    trackInitialRequestEnd(false);
+    throw networkError;
+  }
 
   const text = await response.text();
   let parsed: unknown = null;
