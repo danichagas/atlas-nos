@@ -260,7 +260,7 @@ export function OnboardingPage() {
 
               <div>
                 <label htmlFor="couple-anniversary" className="mb-1.5 block text-xs font-medium text-zinc-300">
-                  Data de início da história <span className="text-zinc-500">(opcional)</span>
+                  Data de início / aniversário do casal <span className="text-zinc-500">(opcional)</span>
                 </label>
                 <input
                   id="couple-anniversary"

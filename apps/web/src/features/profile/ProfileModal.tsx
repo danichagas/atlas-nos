@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Camera, Check, Copy, Loader2, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CalendarHeart, Camera, Check, Copy, Loader2, Trash2, X } from 'lucide-react';
 import { type ChangeEvent, type FormEvent, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { UserAvatar } from '../../components/UserAvatar.tsx';
 import { ApiError, apiRequest, uploadFileToPresignedUrl } from '../../lib/api.ts';
+import { isoToDateInputValue } from '../../lib/geo.ts';
 import type { AllowedMediaMimeType, CoupleMeResponse, PresignedUrlResponse, UserProfile } from '../../types/api.ts';
 import { useAuth } from '../auth/auth-context.ts';
 
@@ -32,6 +33,10 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
   const [savingCoupleName, setSavingCoupleName] = useState(false);
   const [savedCoupleBadge, setSavedCoupleBadge] = useState(false);
 
+  const [draftAnniversaryDate, setDraftAnniversaryDate] = useState<string | null>(null);
+  const [savingAnniversary, setSavingAnniversary] = useState(false);
+  const [savedAnniversaryBadge, setSavedAnniversaryBadge] = useState(false);
+
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [removingAvatar, setRemovingAvatar] = useState(false);
@@ -54,6 +59,8 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
 
   const userNameValue = draftUserName ?? user.name;
   const coupleNameValue = draftCoupleName ?? couple?.name ?? '';
+  const currentAnniversaryInput = isoToDateInputValue(couple?.anniversaryDate);
+  const anniversaryValue = draftAnniversaryDate ?? currentAnniversaryInput;
   const trimmedUserName = userNameValue.trim().replace(/\s+/g, ' ');
   const trimmedCoupleName = coupleNameValue.trim().replace(/\s+/g, ' ');
 
@@ -63,6 +70,7 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
     trimmedCoupleName.length >= 2 &&
     trimmedCoupleName.length <= 80 &&
     trimmedCoupleName !== couple?.name;
+  const canSaveAnniversary = Boolean(couple) && anniversaryValue !== currentAnniversaryInput;
 
   async function handleSaveUserName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,6 +116,33 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
     } finally {
       setSavingCoupleName(false);
     }
+  }
+
+  async function saveCoupleAnniversary(nextValue: string | null) {
+    if (!couple) return;
+    setError(null);
+    setSavingAnniversary(true);
+    try {
+      const updatedCouple = await apiRequest<CoupleMeResponse>('/couples/me', {
+        method: 'PATCH',
+        body: { anniversaryDate: nextValue },
+      });
+      queryClient.setQueryData<CoupleMeResponse>(['couples', 'me'], updatedCouple);
+      setDraftAnniversaryDate(null);
+      onProfileUpdated?.();
+      setSavedAnniversaryBadge(true);
+      window.setTimeout(() => setSavedAnniversaryBadge(false), 2000);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Não foi possível atualizar a data do casal.');
+    } finally {
+      setSavingAnniversary(false);
+    }
+  }
+
+  async function handleSaveAnniversary(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!couple || !canSaveAnniversary) return;
+    await saveCoupleAnniversary(anniversaryValue.trim() ? anniversaryValue.trim() : null);
   }
 
   async function handleAvatarSelect(event: ChangeEvent<HTMLInputElement>) {
@@ -376,6 +411,53 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
                     className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {savingCoupleName && <Loader2 className="size-3.5 animate-spin" />}
+                    Salvar
+                  </button>
+                </div>
+              </form>
+
+              <form onSubmit={(e) => void handleSaveAnniversary(e)} className="border-t border-zinc-800/80 pt-3.5">
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="settings-couple-anniversary"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300"
+                  >
+                    <CalendarHeart className="size-3.5 text-rose-400" />
+                    Juntos desde
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {currentAnniversaryInput && !savingAnniversary && (
+                      <button
+                        type="button"
+                        disabled={executingDanger}
+                        onClick={() => void saveCoupleAnniversary(null)}
+                        className="cursor-pointer text-[11px] text-zinc-500 transition hover:text-rose-300"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                    {savedAnniversaryBadge && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+                        <Check className="size-3" />
+                        Salvo
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="settings-couple-anniversary"
+                    type="date"
+                    value={anniversaryValue}
+                    onChange={(e) => setDraftAnniversaryDate(e.target.value)}
+                    className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-2 text-sm text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!canSaveAnniversary || savingAnniversary || executingDanger}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {savingAnniversary && <Loader2 className="size-3.5 animate-spin" />}
                     Salvar
                   </button>
                 </div>
