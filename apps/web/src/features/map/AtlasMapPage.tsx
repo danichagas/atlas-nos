@@ -27,9 +27,8 @@ const BRAZIL_NEUTRAL_CENTER: [number, number] = [-14.235, -51.925];
 const BRAZIL_NEUTRAL_ZOOM = 4;
 const INITIAL_LOCATION_ZOOM = 16;
 
-// Tema escuro fixo sem API key: OpenStreetMap estilizado via .atlas-dark-tiles
-const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
+// Camada escura padrão fixa ("Google Escuro" em pt-BR)
+const GOOGLE_ROADMAP_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
 
 interface FlyCommand {
   lat: number;
@@ -609,14 +608,21 @@ export function AtlasMapPage() {
           </div>
         )}
 
-      {/* Mapa Tela Cheia 100vw x 100vh — OpenStreetMap em modo escuro */}
+      {/* Mapa Tela Cheia 100vw x 100vh — Camada Google Escuro fixa */}
       <MapContainer
         center={BRAZIL_NEUTRAL_CENTER}
         zoom={BRAZIL_NEUTRAL_ZOOM}
         zoomControl={false}
         className={`atlas-leaflet-map h-screen w-screen ${adjustingPinOnMap ? 'cursor-crosshair' : ''}`}
       >
-        <TileLayer url={OSM_TILE_URL} attribution={OSM_ATTRIBUTION} maxZoom={19} className="atlas-dark-tiles" />
+        <TileLayer
+          key="google-dark"
+          url={GOOGLE_ROADMAP_URL}
+          subdomains={['0', '1', '2', '3']}
+          maxZoom={21}
+          className="atlas-tiles-google-dark"
+          attribution="Map data &copy; Google"
+        />
 
         <MapInteractions
           adjustingCreationPin={createModalOpen && adjustingPinOnMap}

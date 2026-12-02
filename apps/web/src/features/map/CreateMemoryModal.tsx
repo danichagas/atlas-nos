@@ -43,8 +43,7 @@ const ALLOWED_TYPES: readonly AllowedMediaMimeType[] = ['image/jpeg', 'image/png
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB
 const RADIUS_PRESETS = [50, 150, 300, 1000] as const;
 const SEARCH_DEBOUNCE_MS = 500;
-const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
+const MINI_MAP_TILE_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
 
 interface CreateMemoryModalProps {
   isOpen: boolean;
@@ -825,10 +824,10 @@ export function CreateMemoryModal({
                   className="atlas-leaflet-map h-full w-full cursor-crosshair"
                 >
                   <TileLayer
-                    url={OSM_TILE_URL}
-                    attribution={OSM_ATTRIBUTION}
-                    maxZoom={19}
-                    className="atlas-dark-tiles"
+                    url={MINI_MAP_TILE_URL}
+                    subdomains={['0', '1', '2', '3']}
+                    maxZoom={21}
+                    className="atlas-tiles-google-dark"
                   />
                   <MiniMapSync
                     lat={coords.lat}

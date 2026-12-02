@@ -49,14 +49,14 @@ body,
   mix-blend-mode: overlay;
 }
 
-/* Calibração escura do Leaflet (OpenStreetMap em modo escuro) */
+/* Calibração escura do Leaflet ("Google Escuro" fixo) */
 .atlas-leaflet-map.leaflet-container {
   background-color: #09090b;
   font-family: var(--font-sans);
 }
 
-.atlas-dark-tiles {
-  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(94%) saturate(70%);
+.atlas-tiles-google-dark {
+  filter: invert(92%) hue-rotate(180deg) saturate(78%) brightness(92%) contrast(104%);
 }
 
 .atlas-leaflet-map .leaflet-control-attribution {
