@@ -19,6 +19,7 @@ import { AuthResponseDto, UserProfileDto } from './dto/auth-response.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { UpdateAvatarDto } from './dto/update-avatar.dto.js';
+import { UpdateProfileDto } from './dto/update-profile.dto.js';
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -55,6 +56,25 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Token ausente ou inválido' })
   me(@CurrentUser() user: AuthenticatedUser): Promise<UserProfileDto> {
     return this.authService.resolveUserProfile(user);
+  }
+
+  @ApiBearerAuth()
+  @Patch('me')
+  @ApiOperation({ summary: 'Atualiza o nome do usuário autenticado' })
+  @ApiOkResponse({ type: UserProfileDto })
+  @ApiUnauthorizedResponse({ description: 'Token ausente ou inválido' })
+  updateProfile(@CurrentUser('id') userId: string, @Body() dto: UpdateProfileDto): Promise<UserProfileDto> {
+    return this.authService.updateProfile(userId, dto);
+  }
+
+  @ApiBearerAuth()
+  @Delete('me')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Exclui permanentemente a conta do usuário autenticado' })
+  @ApiOkResponse({ description: 'Conta excluída com sucesso' })
+  @ApiUnauthorizedResponse({ description: 'Token ausente ou inválido' })
+  deleteAccount(@CurrentUser('id') userId: string): Promise<{ deleted: true }> {
+    return this.authService.deleteAccount(userId);
   }
 
   @ApiBearerAuth()

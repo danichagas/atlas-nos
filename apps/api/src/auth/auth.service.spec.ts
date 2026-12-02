@@ -1,10 +1,13 @@
 import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import sharp from 'sharp';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { StorageService } from '../storage/storage.service.js';
 import { AuthService } from './auth.service.js';
+import { UpdateProfileDto } from './dto/update-profile.dto.js';
 
 describe('AuthService', () => {
   const baseUser = {
@@ -130,5 +133,123 @@ describe('AuthService', () => {
     const service = new AuthService(prisma, {} as JwtService, storage);
     await expect(service.updateAvatar(baseUser.id, { fileKey: fakeKey })).rejects.toThrow(BadRequestException);
     expect(deleteObjectQuietly).toHaveBeenCalledWith(fakeKey);
+  });
+
+  it('atualiza o nome do usuário em updateProfile (sanitizando espaços e validando 2..80 caracteres)', async () => {
+    const validDto = plainToInstance(UpdateProfileDto, { name: '  Daniel   Chagas  ' });
+    expect(await validate(validDto)).toHaveLength(0);
+    expect(validDto.name).toBe('Daniel Chagas');
+
+    const shortDto = plainToInstance(UpdateProfileDto, { name: 'A' });
+    expect(await validate(shortDto)).not.toHaveLength(0);
+
+    const prisma = {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ id: baseUser.id }),
+        update: vi.fn().mockResolvedValue({ ...baseUser, name: 'Daniel Chagas' }),
+      },
+    } as unknown as PrismaService;
+
+    const service = new AuthService(prisma, {} as JwtService, {} as StorageService);
+    const updated = await service.updateProfile(baseUser.id, validDto);
+    expect(updated.name).toBe('Daniel Chagas');
+    expect(updated).not.toHaveProperty('passwordHash');
+  });
+
+  it('deleteAccount remove casal e mídias S3 quando usuário é o único membro restante', async () => {
+    const coupleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const deleteObjectsQuietly = vi.fn().mockResolvedValue(undefined);
+    const tx = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: baseUser.id, coupleId, avatarUrl: null }])
+        .mockResolvedValueOnce([{ id: coupleId }]),
+      user: {
+        findMany: vi.fn().mockResolvedValue([]),
+        update: vi.fn().mockResolvedValue({}),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      media: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            originalKey: `originals/${coupleId}/foto.jpg`,
+            thumbnailKey: `thumbnails/${coupleId}/foto.webp`,
+          },
+        ]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      memory: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      couple: {
+        delete: vi.fn().mockResolvedValue({}),
+      },
+    };
+
+    const prisma = {
+      $transaction: (fn: (client: typeof tx) => unknown) => fn(tx),
+    } as unknown as PrismaService;
+
+    const service = new AuthService(
+      prisma,
+      {} as JwtService,
+      {
+        extractManagedPublicKey: vi.fn().mockReturnValue(null),
+        deleteObjectsQuietly,
+      } as unknown as StorageService,
+    );
+
+    await expect(service.deleteAccount(baseUser.id)).resolves.toEqual({ deleted: true });
+    expect(tx.couple.delete).toHaveBeenCalledWith({ where: { id: coupleId } });
+    expect(tx.user.delete).toHaveBeenCalledWith({ where: { id: baseUser.id } });
+    expect(deleteObjectsQuietly).toHaveBeenCalledWith([
+      `originals/${coupleId}/foto.jpg`,
+      `thumbnails/${coupleId}/foto.webp`,
+    ]);
+  });
+
+  it('deleteAccount preserva casal e memórias intactas quando há outro parceiro no casal', async () => {
+    const coupleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const partnerId = '22222222-2222-4222-8222-222222222222';
+    const tx = {
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: baseUser.id, coupleId, avatarUrl: null }])
+        .mockResolvedValueOnce([{ id: coupleId }]),
+      user: {
+        findMany: vi.fn().mockResolvedValue([{ id: partnerId }]),
+        update: vi.fn().mockResolvedValue({}),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      memory: {
+        updateMany: vi.fn().mockResolvedValue({ count: 3 }),
+        deleteMany: vi.fn(),
+      },
+      couple: {
+        delete: vi.fn(),
+      },
+    };
+
+    const prisma = {
+      $transaction: (fn: (client: typeof tx) => unknown) => fn(tx),
+    } as unknown as PrismaService;
+
+    const service = new AuthService(
+      prisma,
+      {} as JwtService,
+      {
+        extractManagedPublicKey: vi.fn().mockReturnValue(null),
+        deleteObjectsQuietly: vi.fn(),
+      } as unknown as StorageService,
+    );
+
+    await expect(service.deleteAccount(baseUser.id)).resolves.toEqual({ deleted: true });
+    expect(tx.memory.updateMany).toHaveBeenCalledWith({
+      where: { coupleId, authorId: baseUser.id },
+      data: { authorId: partnerId },
+    });
+    expect(tx.couple.delete).not.toHaveBeenCalled();
+    expect(tx.memory.deleteMany).not.toHaveBeenCalled();
+    expect(tx.user.delete).toHaveBeenCalledWith({ where: { id: baseUser.id } });
   });
 });

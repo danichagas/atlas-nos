@@ -35,6 +35,8 @@ describe('StorageService', () => {
     expect(result.fileKey).toMatch(new RegExp(`^originals/${coupleId}/[0-9a-f-]{36}\\.png$`));
     expect(result.uploadUrl).toContain('http://localhost:9000/atlas-media/originals/');
     expect(result.uploadUrl).toContain('X-Amz-Expires=300');
+    expect(result.uploadUrl).not.toContain('x-amz-checksum');
+    expect(result.uploadUrl).not.toContain('x-amz-sdk-checksum-algorithm');
     service.onModuleDestroy();
   });
 
@@ -122,5 +124,24 @@ describe('StorageService', () => {
     expect(resolved).toContain('X-Amz-Expires=900');
 
     privateBucketService.onModuleDestroy();
+  });
+
+  it('remove objetos em lote via deleteObjectsQuietly deduplicando chaves e tratando falhas sem lançar erro', async () => {
+    const service = new StorageService(makeConfig());
+    const sendSpy = vi
+      .spyOn((service as unknown as { s3: { send: (cmd: unknown) => Promise<unknown> } }).s3, 'send')
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('Batch not supported'))
+      .mockResolvedValue({});
+
+    await expect(
+      service.deleteObjectsQuietly(['originals/a.jpg', 'originals/a.jpg', 'thumbnails/a.webp']),
+    ).resolves.toBeUndefined();
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    await expect(service.deleteObjectsQuietly(['originals/b.jpg'])).resolves.toBeUndefined();
+    expect(sendSpy).toHaveBeenCalledTimes(3);
+
+    service.onModuleDestroy();
   });
 });

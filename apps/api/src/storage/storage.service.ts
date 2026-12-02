@@ -1,4 +1,10 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   BadRequestException,
@@ -301,15 +307,47 @@ export class StorageService implements OnModuleDestroy {
   }
 
   async deleteObjectQuietly(fileKey: string): Promise<void> {
+    const trimmed = fileKey.trim();
+    if (!trimmed) return;
     try {
       await this.s3.send(
         new DeleteObjectCommand({
           Bucket: this.bucket,
-          Key: fileKey,
+          Key: trimmed,
         }),
       );
     } catch (error) {
-      this.logger.warn(`Não foi possível remover objeto S3 '${fileKey}': ${String(error)}`);
+      this.logger.warn(`Não foi possível remover objeto S3 '${trimmed}': ${String(error)}`);
+    }
+  }
+
+  /**
+   * Remove múltiplos objetos do bucket S3/R2 em lotes de até 1000 chaves de forma resiliente,
+   * sem interromper fluxos de negócio caso algum objeto já não exista.
+   */
+  async deleteObjectsQuietly(fileKeys: string[]): Promise<void> {
+    const uniqueKeys = [...new Set(fileKeys.map((key) => key.trim()).filter(Boolean))];
+    if (uniqueKeys.length === 0) return;
+
+    const batchSize = 1000;
+    for (let index = 0; index < uniqueKeys.length; index += batchSize) {
+      const batch = uniqueKeys.slice(index, index + batchSize);
+      try {
+        await this.s3.send(
+          new DeleteObjectsCommand({
+            Bucket: this.bucket,
+            Delete: {
+              Objects: batch.map((Key) => ({ Key })),
+              Quiet: true,
+            },
+          }),
+        );
+      } catch (error) {
+        this.logger.warn(
+          `DeleteObjects em lote falhou (${String(error)}); executando fallback individual para ${batch.length} chave(s).`,
+        );
+        await Promise.all(batch.map((key) => this.deleteObjectQuietly(key)));
+      }
     }
   }
 }

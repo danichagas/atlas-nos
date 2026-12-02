@@ -8,6 +8,7 @@ import { ConfirmLogoutModal } from '../../components/ConfirmLogoutModal.tsx';
 import { env } from '../../config/env.ts';
 import { ApiError, apiRequest } from '../../lib/api.ts';
 import { formatDmsCoordinates } from '../../lib/geo.ts';
+import { getSavedLastLocation, type SavedCityLocation, saveLastLocation } from '../../lib/last-location.ts';
 import type { CoupleMeResponse, MemoryItem, MemoryType } from '../../types/api.ts';
 import { useAuth } from '../auth/auth-context.ts';
 import { type GeolocationStatus, type UserCoordinates, useUserLocation } from '../gps/useUserLocation.ts';
@@ -98,6 +99,7 @@ function MapControllerBridge({
   userHasDraggedRef,
   locationStatus,
   locationCoords,
+  savedCity,
   memoriesLoading,
   memories,
 }: {
@@ -106,27 +108,31 @@ function MapControllerBridge({
   userHasDraggedRef: React.RefObject<boolean>;
   locationStatus: GeolocationStatus;
   locationCoords: UserCoordinates | null;
+  savedCity: SavedCityLocation | null;
   memoriesLoading: boolean;
   memories: MemoryItem[];
 }) {
   const map = useMap();
   const appliedSeqRef = useRef(0);
-  const hasResolvedInitialCameraRef = useRef(false);
+  const hasCenteredOnHighPrecisionGpsRef = useRef(false);
+  const hasAppliedFallbackRef = useRef(false);
   const bestCenteredAccuracyRef = useRef(Number.POSITIVE_INFINITY);
 
   useEffect(() => {
     mapRef.current = map;
   }, [map, mapRef]);
 
-  // Centralização inicial + refinamento suave nos primeiros segundos:
-  // - Primeira leitura válida: zoom 17 quando accuracy <= 50m, ou zoom 15 quando accuracy > 50m.
-  // - Se chegar leitura significativamente mais precisa em seguida e o usuário não arrastou o mapa:
-  //   reajusta suavemente a câmera para o ponto exato.
-  // - Em caso de erro de permissão/GPS: Prioridade 1 memória mais recente, Prioridade 2 visão neutra do Brasil.
+  // Prioridade de posicionamento inicial ao abrir o mapa:
+  // 1. GPS de alta precisão (accuracy <= 300m, típico de celular): centraliza em [lat, lng] (e refina suavemente se melhorar).
+  // 2. Localização de baixa precisão (accuracy > 300m, típico de IP em desktop) ou erro de GPS:
+  //    prioriza a última cidade escolhida em localStorage (atlas_last_location) ou a lembrança/cápsula mais recente do casal,
+  //    evitando jogar o usuário de PC em outra cidade errada.
   useEffect(() => {
-    if (locationCoords) {
-      if (!hasResolvedInitialCameraRef.current) {
-        hasResolvedInitialCameraRef.current = true;
+    if (userHasDraggedRef.current) return;
+
+    if (locationCoords && locationCoords.accuracy <= 300) {
+      if (!hasCenteredOnHighPrecisionGpsRef.current) {
+        hasCenteredOnHighPrecisionGpsRef.current = true;
         bestCenteredAccuracyRef.current = locationCoords.accuracy;
         map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracy), {
           duration: 1.4,
@@ -138,7 +144,7 @@ function MapControllerBridge({
       const tightenedSignificantly =
         bestCenteredAccuracyRef.current > 35 && locationCoords.accuracy <= bestCenteredAccuracyRef.current * 0.6;
 
-      if ((crossedIntoPrecise || tightenedSignificantly) && !userHasDraggedRef.current) {
+      if (crossedIntoPrecise || tightenedSignificantly) {
         bestCenteredAccuracyRef.current = locationCoords.accuracy;
         map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracy), {
           duration: 1.1,
@@ -147,14 +153,29 @@ function MapControllerBridge({
       return;
     }
 
-    if (!hasResolvedInitialCameraRef.current && locationStatus === 'error' && !memoriesLoading) {
-      hasResolvedInitialCameraRef.current = true;
-      const latestMemory = pickMostRecentMemory(memories);
-      if (latestMemory) {
-        map.flyTo([latestMemory.lat, latestMemory.lng], 14, { duration: 1.2 });
+    const isLowAccuracyIpFix = locationCoords !== null && locationCoords.accuracy > 300;
+    const isGpsUnavailable = locationStatus === 'error';
+
+    if (
+      !hasCenteredOnHighPrecisionGpsRef.current &&
+      !hasAppliedFallbackRef.current &&
+      (isLowAccuracyIpFix || isGpsUnavailable)
+    ) {
+      if (savedCity) {
+        hasAppliedFallbackRef.current = true;
+        map.flyTo([savedCity.lat, savedCity.lng], 14, { duration: 1.2 });
+        return;
+      }
+
+      if (!memoriesLoading) {
+        hasAppliedFallbackRef.current = true;
+        const latestMemory = pickMostRecentMemory(memories);
+        if (latestMemory) {
+          map.flyTo([latestMemory.lat, latestMemory.lng], 14, { duration: 1.2 });
+        }
       }
     }
-  }, [map, userHasDraggedRef, locationStatus, locationCoords, memoriesLoading, memories]);
+  }, [map, userHasDraggedRef, locationStatus, locationCoords, savedCity, memoriesLoading, memories]);
 
   useEffect(() => {
     if (!target || target.seq === appliedSeqRef.current) return;
@@ -201,6 +222,7 @@ export function AtlasMapPage() {
 
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [savedCity, setSavedCity] = useState<SavedCityLocation | null>(() => getSavedLastLocation());
 
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({
     lat: BRAZIL_NEUTRAL_CENTER[0],
@@ -282,6 +304,21 @@ export function AtlasMapPage() {
       lng: userLocation.coords.lng,
     };
   }, [userLocation.coords]);
+
+  const preciseUserCoords = useMemo(
+    () => (userLocation.coords && userLocation.coords.accuracy <= 300 ? userLocation.coords : null),
+    [userLocation.coords],
+  );
+
+  const handleJumpToCity = useCallback(
+    (city: SavedCityLocation) => {
+      saveLastLocation(city);
+      setSavedCity(city);
+      userHasDraggedRef.current = true;
+      triggerFly(city.lat, city.lng, 14, 1.3);
+    },
+    [triggerFly],
+  );
 
   const openCreateAt = useCallback((lat: number, lng: number, preferredType: MemoryType = 'MEMORY') => {
     setDraftCoords({ lat, lng });
@@ -427,13 +464,16 @@ export function AtlasMapPage() {
         lockedCapsulesCount={lockedCapsulesCount}
         filter={filter}
         basemapStyle={basemapStyle}
+        mapCenter={mapCenter}
+        activeCityName={savedCity?.name ?? null}
         onFilterChange={setFilter}
         onBasemapStyleChange={setBasemapStyle}
         onSelectMemoryFromIndex={handleSelectPin}
+        onJumpToCity={handleJumpToCity}
         onOpenProfileClick={() => setProfileModalOpen(true)}
         onNewMemoryClick={() => {
-          const startLat = activePosition?.lat ?? mapCenter.lat;
-          const startLng = activePosition?.lng ?? mapCenter.lng;
+          const startLat = preciseUserCoords?.lat ?? mapCenter.lat;
+          const startLng = preciseUserCoords?.lng ?? mapCenter.lng;
           openCreateAt(startLat, startLng, 'MEMORY');
           triggerFly(startLat, startLng, 17, 1.0);
         }}
@@ -552,7 +592,11 @@ export function AtlasMapPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    openCreateAt(activePosition?.lat ?? mapCenter.lat, activePosition?.lng ?? mapCenter.lng, 'MEMORY')
+                    openCreateAt(
+                      preciseUserCoords?.lat ?? mapCenter.lat,
+                      preciseUserCoords?.lng ?? mapCenter.lng,
+                      'MEMORY',
+                    )
                   }
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-rose-400/12 px-3 py-2 text-xs font-medium text-rose-200 transition hover:bg-rose-400/20"
                 >
@@ -562,7 +606,11 @@ export function AtlasMapPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    openCreateAt(activePosition?.lat ?? mapCenter.lat, activePosition?.lng ?? mapCenter.lng, 'CAPSULE')
+                    openCreateAt(
+                      preciseUserCoords?.lat ?? mapCenter.lat,
+                      preciseUserCoords?.lng ?? mapCenter.lng,
+                      'CAPSULE',
+                    )
                   }
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-400/12 px-3 py-2 text-xs font-medium text-amber-200 transition hover:bg-amber-400/20"
                 >
@@ -664,6 +712,7 @@ export function AtlasMapPage() {
           userHasDraggedRef={userHasDraggedRef}
           locationStatus={userLocation.status}
           locationCoords={userLocation.coords}
+          savedCity={savedCity}
           memoriesLoading={memoriesQuery.isLoading}
           memories={memories}
         />

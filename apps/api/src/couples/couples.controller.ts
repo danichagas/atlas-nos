@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Patch, Post } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiConflictResponse,
@@ -18,6 +18,7 @@ import { CouplesService } from './couples.service.js';
 import { CoupleMeResponseDto, CoupleResponseDto } from './dto/couple-response.dto.js';
 import { CreateCoupleDto } from './dto/create-couple.dto.js';
 import { JoinCoupleDto } from './dto/join-couple.dto.js';
+import { UpdateCoupleDto } from './dto/update-couple.dto.js';
 
 @ApiTags('Couples')
 @ApiBearerAuth()
@@ -52,5 +53,24 @@ export class CouplesController {
   @ApiOkResponse({ type: CoupleMeResponseDto })
   getMe(@CurrentUser() user: AuthenticatedUser): Promise<CoupleMeResponseDto> {
     return this.couplesService.getMyCouple(user);
+  }
+
+  @RequireCouple()
+  @Patch('me')
+  @ApiOperation({ summary: 'Atualiza o nome do espaço do casal do usuário autenticado' })
+  @ApiOkResponse({ type: CoupleMeResponseDto })
+  updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateCoupleDto): Promise<CoupleMeResponseDto> {
+    return this.couplesService.updateMyCouple(user, dto);
+  }
+
+  @RequireCouple()
+  @Delete('me')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Encerra o perfil do casal, apaga memórias/cápsulas/mídias e desvincula ambos os usuários',
+  })
+  @ApiOkResponse({ description: 'Perfil do casal encerrado com sucesso' })
+  deleteMe(@CurrentUser() user: AuthenticatedUser): Promise<{ deleted: true }> {
+    return this.couplesService.deleteMyCouple(user);
   }
 }

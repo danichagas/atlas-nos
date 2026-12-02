@@ -1,17 +1,14 @@
-import {
-  ConflictException,
-  Injectable,
-  InternalServerErrorException,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 import { assertCoupleOwnership } from '../common/guards/couple-isolation.guard.js';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type.js';
 import { MemoryType } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { StorageService } from '../storage/storage.service.js';
 import type { CoupleMeResponseDto, CoupleResponseDto } from './dto/couple-response.dto.js';
 import type { CreateCoupleDto } from './dto/create-couple.dto.js';
 import type { JoinCoupleDto } from './dto/join-couple.dto.js';
+import type { UpdateCoupleDto } from './dto/update-couple.dto.js';
 
 const INVITE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const INVITE_CODE_LENGTH = 6;
@@ -36,7 +33,10 @@ export function generateInviteCode(): string {
 
 @Injectable()
 export class CouplesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storageService?: StorageService,
+  ) {}
 
   async create(userId: string, dto: CreateCoupleDto): Promise<CoupleResponseDto> {
     return this.prisma.$transaction(async (tx) => {
@@ -200,5 +200,64 @@ export class CouplesService {
         unlockedCapsules,
       },
     };
+  }
+
+  async updateMyCouple(user: AuthenticatedUser, dto: UpdateCoupleDto): Promise<CoupleMeResponseDto> {
+    const coupleId = user.coupleId;
+    assertCoupleOwnership(coupleId, coupleId ?? '');
+
+    const existing = await this.prisma.couple.findUnique({
+      where: { id: coupleId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Casal não encontrado');
+    }
+
+    await this.prisma.couple.update({
+      where: { id: coupleId },
+      data: { name: dto.name },
+    });
+
+    return this.getMyCouple(user);
+  }
+
+  async deleteMyCouple(user: AuthenticatedUser): Promise<{ deleted: true }> {
+    const coupleId = user.coupleId;
+    assertCoupleOwnership(coupleId, coupleId ?? '');
+
+    const mediaRecords = await this.prisma.media.findMany({
+      where: { memory: { coupleId } },
+      select: { originalKey: true, thumbnailKey: true },
+    });
+
+    const s3KeysToDelete: string[] = [];
+    for (const item of mediaRecords) {
+      s3KeysToDelete.push(item.originalKey);
+      if (item.thumbnailKey) {
+        s3KeysToDelete.push(item.thumbnailKey);
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.couple.findUnique({
+        where: { id: coupleId },
+        select: { id: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('Casal não encontrado');
+      }
+
+      await tx.media.deleteMany({ where: { memory: { coupleId } } });
+      await tx.memory.deleteMany({ where: { coupleId } });
+      await tx.user.updateMany({ where: { coupleId }, data: { coupleId: null } });
+      await tx.couple.delete({ where: { id: coupleId } });
+    });
+
+    if (s3KeysToDelete.length > 0 && this.storageService) {
+      await this.storageService.deleteObjectsQuietly(s3KeysToDelete);
+    }
+
+    return { deleted: true };
   }
 }

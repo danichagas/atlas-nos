@@ -1,5 +1,6 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import type { StorageService } from '../storage/storage.service.js';
 import { CouplesService, generateInviteCode } from './couples.service.js';
 
 describe('CouplesService', () => {
@@ -95,5 +96,73 @@ describe('CouplesService', () => {
     });
 
     await expect(service.getMyCouple({ ...userA, coupleId: null })).rejects.toThrow(ForbiddenException);
+  });
+
+  it('atualiza o nome do casal em updateMyCouple e exclui perfil + mídias S3 em deleteMyCouple', async () => {
+    const deleteObjectsQuietly = vi.fn().mockResolvedValue(undefined);
+    const tx = {
+      couple: {
+        findUnique: vi.fn().mockResolvedValue({ id: coupleId }),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      media: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      memory: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
+      },
+      user: {
+        updateMany: vi.fn().mockResolvedValue({ count: 2 }),
+      },
+    };
+
+    const prisma = {
+      couple: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({ id: coupleId })
+          .mockResolvedValueOnce({
+            id: coupleId,
+            name: 'Daniel e Marcelly',
+            anniversaryDate: null,
+            inviteCode: 'A7K9P2',
+            createdAt: new Date('2026-01-02T00:00:00.000Z'),
+            users: [
+              { id: userA.id, name: userA.name, email: userA.email, avatarUrl: null, createdAt: userA.createdAt },
+            ],
+          }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      memory: {
+        count: vi.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(1).mockResolvedValueOnce(0),
+      },
+      media: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            originalKey: `originals/${coupleId}/m1.jpg`,
+            thumbnailKey: `thumbnails/${coupleId}/m1.webp`,
+          },
+        ]),
+      },
+      $transaction: (fn: (client: typeof tx) => unknown) => fn(tx),
+    } as unknown as PrismaService;
+
+    const storage = { deleteObjectsQuietly } as unknown as StorageService;
+    const service = new CouplesService(prisma, storage);
+
+    const updated = await service.updateMyCouple({ ...userA, coupleId }, { name: 'Daniel e Marcelly' });
+    expect(updated.name).toBe('Daniel e Marcelly');
+
+    const deleted = await service.deleteMyCouple({ ...userA, coupleId });
+    expect(deleted).toEqual({ deleted: true });
+    expect(tx.user.updateMany).toHaveBeenCalledWith({
+      where: { coupleId },
+      data: { coupleId: null },
+    });
+    expect(tx.couple.delete).toHaveBeenCalledWith({ where: { id: coupleId } });
+    expect(deleteObjectsQuietly).toHaveBeenCalledWith([
+      `originals/${coupleId}/m1.jpg`,
+      `thumbnails/${coupleId}/m1.webp`,
+    ]);
   });
 });
