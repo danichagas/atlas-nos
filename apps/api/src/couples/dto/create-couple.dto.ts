@@ -11,8 +11,18 @@ export class CreateCoupleDto {
   @MaxLength(100)
   name!: string;
 
-  @ApiPropertyOptional({ example: '2024-06-12T00:00:00.000Z', description: 'Data de aniversário do casal (ISO 8601)' })
+  @ApiPropertyOptional({
+    example: '2024-06-12',
+    description: 'Data de início / aniversário do casal (ISO 8601 ou YYYY-MM-DD)',
+  })
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? undefined : trimmed;
+    }
+    return value === null ? undefined : value;
+  })
   @IsDateString()
   anniversaryDate?: string;
 }

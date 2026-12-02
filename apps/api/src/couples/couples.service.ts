@@ -31,6 +31,16 @@ export function generateInviteCode(): string {
   return code;
 }
 
+function parseOptionalAnniversaryDate(raw: string | null | undefined): Date | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return new Date(`${trimmed}T12:00:00.000Z`);
+  }
+  return new Date(trimmed);
+}
+
 @Injectable()
 export class CouplesService {
   constructor(
@@ -70,7 +80,7 @@ export class CouplesService {
       const created = await tx.couple.create({
         data: {
           name: dto.name,
-          anniversaryDate: dto.anniversaryDate ? new Date(dto.anniversaryDate) : null,
+          anniversaryDate: parseOptionalAnniversaryDate(dto.anniversaryDate),
           inviteCode,
           users: {
             connect: { id: userId },
@@ -214,10 +224,20 @@ export class CouplesService {
       throw new NotFoundException('Casal não encontrado');
     }
 
-    await this.prisma.couple.update({
-      where: { id: coupleId },
-      data: { name: dto.name },
-    });
+    const dataToUpdate: { name?: string; anniversaryDate?: Date | null } = {};
+    if (dto.name !== undefined) {
+      dataToUpdate.name = dto.name;
+    }
+    if (dto.anniversaryDate !== undefined) {
+      dataToUpdate.anniversaryDate = parseOptionalAnniversaryDate(dto.anniversaryDate);
+    }
+
+    if (Object.keys(dataToUpdate).length > 0) {
+      await this.prisma.couple.update({
+        where: { id: coupleId },
+        data: dataToUpdate,
+      });
+    }
 
     return this.getMyCouple(user);
   }
