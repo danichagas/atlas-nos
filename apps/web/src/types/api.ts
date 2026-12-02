@@ -98,6 +98,26 @@ export interface CreateMemoryPayload {
   }>;
 }
 
+export interface UpdateMemoryPayload {
+  title?: string;
+  content?: string;
+  lat?: number;
+  lng?: number;
+  placeName?: string | null;
+  memoryDate?: string;
+  unlockAt?: string | null;
+  unlockRadiusMeters?: number | null;
+  media?: Array<{
+    id?: string;
+    fileKey?: string;
+    mimeType?: AllowedMediaMimeType;
+    positionX?: number;
+    positionY?: number;
+    zoom?: number;
+  }>;
+  removeMedia?: boolean;
+}
+
 export interface AttemptUnlockPayload {
   currentLat: number;
   currentLng: number;

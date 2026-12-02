@@ -49,27 +49,10 @@ body,
   mix-blend-mode: overlay;
 }
 
-/* Calibração escura do Leaflet + camadas Esri / OSM Nocturne */
+/* Calibração escura do Leaflet (CartoDB Dark Matter) */
 .atlas-leaflet-map.leaflet-container {
   background-color: #09090b;
   font-family: var(--font-sans);
-}
-
-.atlas-tiles-esri-base {
-  filter: brightness(0.84) contrast(1.12) saturate(0.85);
-}
-
-.atlas-tiles-esri-labels {
-  filter: brightness(1.06) contrast(1.08);
-  opacity: 0.88;
-}
-
-.atlas-tiles-osm-nocturne {
-  filter: invert(100%) hue-rotate(180deg) saturate(26%) brightness(84%) contrast(112%);
-}
-
-.atlas-tiles-google-dark {
-  filter: invert(92%) hue-rotate(180deg) saturate(78%) brightness(92%) contrast(104%);
 }
 
 .atlas-leaflet-map .leaflet-control-attribution {

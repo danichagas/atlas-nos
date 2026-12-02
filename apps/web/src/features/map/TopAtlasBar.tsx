@@ -2,7 +2,6 @@ import {
   BookOpen,
   Check,
   Copy,
-  Layers,
   Loader2,
   Lock,
   LogOut,
@@ -21,15 +20,6 @@ import type { SavedCityLocation } from '../../lib/last-location.ts';
 import type { CoupleMeResponse, MemoryItem } from '../../types/api.ts';
 
 export type MapFilter = 'ALL' | 'MEMORY' | 'CAPSULE';
-export type BasemapStyle = 'google-dark' | 'google-standard' | 'google-hybrid' | 'nocturne' | 'streets';
-
-const BASEMAP_OPTIONS: ReadonlyArray<{ id: BasemapStyle; label: string; hint: string }> = [
-  { id: 'google-dark', label: 'Google Escuro', hint: 'Google Maps completo em modo noturno' },
-  { id: 'google-standard', label: 'Google Padrão', hint: 'Google Maps clássico colorido' },
-  { id: 'google-hybrid', label: 'Google Satélite', hint: 'Satélite + ruas e lugares do Google' },
-  { id: 'nocturne', label: 'Nocturne', hint: 'Cartografia minimalista escura (Esri)' },
-  { id: 'streets', label: 'Ruas', hint: 'OpenStreetMap calibrado escuro' },
-];
 
 const CITY_SEARCH_DEBOUNCE_MS = 450;
 
@@ -42,11 +32,9 @@ interface TopAtlasBarProps {
   capsulesCount: number;
   lockedCapsulesCount: number;
   filter: MapFilter;
-  basemapStyle: BasemapStyle;
   mapCenter: { lat: number; lng: number };
   activeCityName?: string | null;
   onFilterChange: (next: MapFilter) => void;
-  onBasemapStyleChange: (next: BasemapStyle) => void;
   onSelectMemoryFromIndex: (item: MemoryItem) => void;
   onJumpToCity: (city: SavedCityLocation) => void;
   onOpenProfileClick: () => void;
@@ -63,11 +51,9 @@ export function TopAtlasBar({
   capsulesCount,
   lockedCapsulesCount,
   filter,
-  basemapStyle,
   mapCenter,
   activeCityName = null,
   onFilterChange,
-  onBasemapStyleChange,
   onSelectMemoryFromIndex,
   onJumpToCity,
   onOpenProfileClick,
@@ -76,7 +62,6 @@ export function TopAtlasBar({
 }: TopAtlasBarProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [indexOpen, setIndexOpen] = useState(false);
-  const [layersOpen, setLayersOpen] = useState(false);
   const [citySearchOpen, setCitySearchOpen] = useState(false);
 
   const [cityQuery, setCityQuery] = useState('');
@@ -119,7 +104,6 @@ export function TopAtlasBar({
   function handleToggleCitySearch() {
     const nextOpen = !citySearchOpen;
     setIndexOpen(false);
-    setLayersOpen(false);
     setCitySearchOpen(nextOpen);
     if (nextOpen) {
       window.setTimeout(() => cityInputRef.current?.focus(), 40);
@@ -182,7 +166,6 @@ export function TopAtlasBar({
   const members = couple?.members ?? [];
   const waitingPartner = couple ? members.length < 2 : false;
   const totalCount = memoriesOnlyCount + capsulesCount;
-  const activeLayerLabel = BASEMAP_OPTIONS.find((opt) => opt.id === basemapStyle)?.label ?? 'Mapa';
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-4 z-[900] mx-auto flex max-w-[1440px] flex-wrap items-start justify-between gap-3 px-4 sm:px-6">
@@ -382,7 +365,6 @@ export function TopAtlasBar({
             <button
               type="button"
               onClick={() => {
-                setLayersOpen(false);
                 setCitySearchOpen(false);
                 setIndexOpen((prev) => !prev);
               }}
@@ -436,54 +418,8 @@ export function TopAtlasBar({
         )}
       </div>
 
-      {/* Cluster Direito: Seletor de Mapa (Google / Nocturne / Ruas) + Nova Lembrança + Sair */}
+      {/* Cluster Direito: Nova Lembrança + Sair */}
       <div className="pointer-events-auto flex items-center gap-2">
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setIndexOpen(false);
-              setCitySearchOpen(false);
-              setLayersOpen((prev) => !prev);
-            }}
-            title="Escolher estilo do mapa"
-            className="atlas-glass inline-flex cursor-pointer items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-medium text-zinc-300 transition hover:text-zinc-100"
-          >
-            <Layers className="size-3.5 text-rose-400" />
-            <span className="hidden md:inline">{activeLayerLabel}</span>
-          </button>
-
-          {layersOpen && (
-            <div className="atlas-glass animate-vault-reveal absolute top-12 right-0 w-64 rounded-2xl p-2">
-              <div className="px-2.5 py-1.5 text-[11px] font-medium text-zinc-400">Camada cartográfica</div>
-              <div className="space-y-1">
-                {BASEMAP_OPTIONS.map((opt) => {
-                  const selected = opt.id === basemapStyle;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        onBasemapStyleChange(opt.id);
-                        setLayersOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
-                        selected ? 'bg-zinc-800/90 text-zinc-100' : 'text-zinc-300 hover:bg-zinc-800/50'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-medium">{opt.label}</div>
-                        <div className="text-[10.5px] text-zinc-500">{opt.hint}</div>
-                      </div>
-                      {selected && <Check className="size-3.5 shrink-0 text-rose-400" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-
         <button
           type="button"
           onClick={onNewMemoryClick}
