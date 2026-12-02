@@ -18,6 +18,7 @@ import type { AuthResponseDto, UserProfileDto } from './dto/auth-response.dto.js
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import type { UpdateAvatarDto } from './dto/update-avatar.dto.js';
+import type { UpdateProfileDto } from './dto/update-profile.dto.js';
 
 const BCRYPT_ROUNDS = 12;
 const AVATAR_SIZE_PX = 256;
@@ -94,6 +95,97 @@ export class AuthService {
     };
 
     return this.buildAuthResponse(user);
+  }
+
+  async updateProfile(userId: string, dto: UpdateProfileDto): Promise<UserProfileDto> {
+    const existing = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Usuário não encontrado');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { name: dto.name },
+      select: USER_PUBLIC_SELECT,
+    });
+
+    return this.resolveUserProfile(updated);
+  }
+
+  async deleteAccount(userId: string): Promise<{ deleted: true }> {
+    const s3KeysToRemove: string[] = [];
+
+    await this.prisma.$transaction(async (tx) => {
+      const lockedUsers = await tx.$queryRaw<Array<{ id: string; coupleId: string | null; avatarUrl: string | null }>>`
+        SELECT "id", "coupleId", "avatarUrl" FROM "User" WHERE "id" = ${userId}::uuid FOR UPDATE
+      `;
+      const currentUser = lockedUsers[0];
+      if (!currentUser) {
+        throw new NotFoundException('Usuário não encontrado');
+      }
+
+      const ownAvatarKey = this.storageService.extractManagedPublicKey?.(currentUser.avatarUrl) ?? null;
+      if (ownAvatarKey) {
+        s3KeysToRemove.push(ownAvatarKey);
+      }
+
+      if (currentUser.coupleId) {
+        const coupleId = currentUser.coupleId;
+        await tx.$queryRaw`
+          SELECT "id" FROM "Couple" WHERE "id" = ${coupleId}::uuid FOR UPDATE
+        `;
+
+        const otherMembers = await tx.user.findMany({
+          where: {
+            coupleId,
+            id: { not: userId },
+          },
+          select: { id: true },
+          orderBy: { createdAt: 'asc' },
+        });
+
+        if (otherMembers.length === 0) {
+          // Único membro restante: remove mídias, memórias/cápsulas e o próprio casal antes de apagar o usuário
+          const coupleMedia = await tx.media.findMany({
+            where: { memory: { coupleId } },
+            select: { originalKey: true, thumbnailKey: true },
+          });
+          for (const item of coupleMedia) {
+            s3KeysToRemove.push(item.originalKey);
+            if (item.thumbnailKey) {
+              s3KeysToRemove.push(item.thumbnailKey);
+            }
+          }
+
+          await tx.media.deleteMany({ where: { memory: { coupleId } } });
+          await tx.memory.deleteMany({ where: { coupleId } });
+          await tx.user.update({ where: { id: userId }, data: { coupleId: null } });
+          await tx.couple.delete({ where: { id: coupleId } });
+        } else {
+          // Há parceiro ativo: transfere autoria das memórias para preservar o acervo do casal intacto (evitando ON DELETE CASCADE)
+          const remainingPartnerId = otherMembers[0]!.id;
+          await tx.memory.updateMany({
+            where: { coupleId, authorId: userId },
+            data: { authorId: remainingPartnerId },
+          });
+          await tx.user.update({
+            where: { id: userId },
+            data: { coupleId: null },
+          });
+        }
+      }
+
+      await tx.user.delete({ where: { id: userId } });
+    });
+
+    if (s3KeysToRemove.length > 0 && typeof this.storageService.deleteObjectsQuietly === 'function') {
+      await this.storageService.deleteObjectsQuietly(s3KeysToRemove);
+    }
+
+    return { deleted: true };
   }
 
   createAvatarUploadUrl(userId: string, dto: CreatePresignedUrlDto): Promise<PresignedUrlResponseDto> {
