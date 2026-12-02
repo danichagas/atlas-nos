@@ -1,12 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type L from 'leaflet';
-import { Check, Crosshair, Loader2, LocateFixed, Lock, MapPinOff, Minus, Plus, Sparkles, X } from 'lucide-react';
+import { Check, Crosshair, Heart, Loader2, LocateFixed, Lock, MapPinOff, Minus, Plus, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { Navigate } from 'react-router-dom';
 import { ConfirmLogoutModal } from '../../components/ConfirmLogoutModal.tsx';
+import { env } from '../../config/env.ts';
 import { ApiError, apiRequest } from '../../lib/api.ts';
-import { calculateDistanceMeters, formatDmsCoordinates } from '../../lib/geo.ts';
+import { type BasemapStyle, getSavedBasemapStyle, saveBasemapStyle } from '../../lib/basemap-style.ts';
+import { calculateDistanceMeters, formatDmsCoordinates, formatTogetherDuration } from '../../lib/geo.ts';
 import { getSavedLastLocation, type SavedCityLocation, saveLastLocation } from '../../lib/last-location.ts';
 import type { CoupleMeResponse, MemoryItem, MemoryType } from '../../types/api.ts';
 import { useAuth } from '../auth/auth-context.ts';
@@ -27,8 +29,14 @@ const BRAZIL_NEUTRAL_CENTER: [number, number] = [-14.235, -51.925];
 const BRAZIL_NEUTRAL_ZOOM = 4;
 const INITIAL_LOCATION_ZOOM = 16;
 
-// Camada escura padrão fixa ("Google Escuro" em pt-BR)
+// Camadas cartográficas (Google Escuro / Padrão / Satélite + CartoDB/Esri Nocturne + OSM Ruas)
 const GOOGLE_ROADMAP_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
+const GOOGLE_HYBRID_URL = 'https://mt{s}.google.com/vt/lyrs=y&hl=pt-BR&x={x}&y={y}&z={z}';
+const ESRI_DARK_BASE_URL =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+const ESRI_DARK_LABELS_URL =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
+const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
 interface FlyCommand {
   lat: number;
@@ -200,6 +208,7 @@ export function AtlasMapPage() {
   const userHasDraggedRef = useRef(false);
 
   const [filter, setFilter] = useState<MapFilter>('ALL');
+  const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>(() => getSavedBasemapStyle());
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [justUnlockedId, setJustUnlockedId] = useState<string | null>(null);
   const [isUnlocking, setIsUnlocking] = useState(false);
@@ -440,6 +449,18 @@ export function AtlasMapPage() {
     return <Navigate to="/onboarding" replace />;
   }
 
+  const cartoTileUrl = env.cartoApiKey
+    ? `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(env.cartoApiKey)}`
+    : null;
+
+  const isLightMap = basemapStyle === 'google-standard';
+  const togetherStats = formatTogetherDuration(coupleQuery.data?.anniversaryDate);
+
+  function handleBasemapStyleChange(next: BasemapStyle) {
+    setBasemapStyle(next);
+    saveBasemapStyle(next);
+  }
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#09090B]">
       <TopAtlasBar
@@ -451,9 +472,11 @@ export function AtlasMapPage() {
         capsulesCount={capsulesCount}
         lockedCapsulesCount={lockedCapsulesCount}
         filter={filter}
+        basemapStyle={basemapStyle}
         mapCenter={mapCenter}
         activeCityName={savedCity?.name ?? null}
         onFilterChange={setFilter}
+        onBasemapStyleChange={handleBasemapStyleChange}
         onSelectMemoryFromIndex={handleSelectPin}
         onJumpToCity={handleJumpToCity}
         onOpenProfileClick={() => setProfileModalOpen(true)}
@@ -558,7 +581,7 @@ export function AtlasMapPage() {
         !createModalOpen &&
         !adjustingPinOnMap &&
         !emptyHintDismissed && (
-          <div className="pointer-events-none fixed inset-x-0 bottom-16 z-[890] flex justify-center px-4">
+          <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[890] flex justify-center px-4">
             <section className="atlas-glass animate-vault-reveal pointer-events-auto relative w-full max-w-md rounded-2xl p-5">
               <button
                 type="button"
@@ -608,21 +631,74 @@ export function AtlasMapPage() {
           </div>
         )}
 
-      {/* Mapa Tela Cheia 100vw x 100vh — Camada Google Escuro fixa */}
+      {/* Mapa Tela Cheia 100vw x 100vh */}
       <MapContainer
         center={BRAZIL_NEUTRAL_CENTER}
         zoom={BRAZIL_NEUTRAL_ZOOM}
         zoomControl={false}
         className={`atlas-leaflet-map h-screen w-screen ${adjustingPinOnMap ? 'cursor-crosshair' : ''}`}
       >
-        <TileLayer
-          key="google-dark"
-          url={GOOGLE_ROADMAP_URL}
-          subdomains={['0', '1', '2', '3']}
-          maxZoom={21}
-          className="atlas-tiles-google-dark"
-          attribution="Map data &copy; Google"
-        />
+        {basemapStyle === 'google-dark' ? (
+          <TileLayer
+            key="google-dark"
+            url={GOOGLE_ROADMAP_URL}
+            subdomains={['0', '1', '2', '3']}
+            maxZoom={21}
+            className="atlas-tiles-google-dark"
+            attribution="Map data &copy; Google"
+          />
+        ) : basemapStyle === 'google-standard' ? (
+          <TileLayer
+            key="google-standard"
+            url={GOOGLE_ROADMAP_URL}
+            subdomains={['0', '1', '2', '3']}
+            maxZoom={21}
+            attribution="Map data &copy; Google"
+          />
+        ) : basemapStyle === 'google-hybrid' ? (
+          <TileLayer
+            key="google-hybrid"
+            url={GOOGLE_HYBRID_URL}
+            subdomains={['0', '1', '2', '3']}
+            maxZoom={21}
+            attribution="Imagery &amp; Map data &copy; Google"
+          />
+        ) : basemapStyle === 'streets' ? (
+          <TileLayer
+            key="osm-nocturne"
+            url={OSM_URL}
+            maxNativeZoom={19}
+            maxZoom={20}
+            className="atlas-tiles-osm-nocturne"
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+          />
+        ) : cartoTileUrl ? (
+          <TileLayer
+            key="carto-dark"
+            url={cartoTileUrl}
+            subdomains={['a', 'b', 'c', 'd']}
+            maxZoom={20}
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
+          />
+        ) : (
+          <>
+            <TileLayer
+              key="esri-dark-base"
+              url={ESRI_DARK_BASE_URL}
+              maxNativeZoom={16}
+              maxZoom={20}
+              className="atlas-tiles-esri-base"
+              attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, HERE, MapmyIndia"
+            />
+            <TileLayer
+              key="esri-dark-labels"
+              url={ESRI_DARK_LABELS_URL}
+              maxNativeZoom={16}
+              maxZoom={20}
+              className="atlas-tiles-esri-labels"
+            />
+          </>
+        )}
 
         <MapInteractions
           adjustingCreationPin={createModalOpen && adjustingPinOnMap}
@@ -733,10 +809,46 @@ export function AtlasMapPage() {
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-[800]"
         style={{
-          background: 'radial-gradient(ellipse at center, transparent 58%, rgba(9, 9, 11, 0.65) 100%)',
+          background: isLightMap
+            ? 'radial-gradient(ellipse at center, transparent 74%, rgba(9, 9, 11, 0.22) 100%)'
+            : 'radial-gradient(ellipse at center, transparent 58%, rgba(9, 9, 11, 0.65) 100%)',
         }}
       />
       <div aria-hidden="true" className="atlas-grain pointer-events-none fixed inset-0 z-[801]" />
+
+      {/* Contador de Tempo Juntos (canto inferior esquerdo, sem colidir com zoom/localização ou card inicial) */}
+      {coupleQuery.data && !adjustingPinOnMap && (
+        <div
+          className={`fixed bottom-7 left-4 z-[905] max-w-[calc(100vw-9.25rem)] sm:left-5 sm:max-w-xs ${
+            selectedMemory ? 'hidden sm:flex' : 'flex'
+          }`}
+        >
+          {togetherStats ? (
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              title="Editar data de início do casal"
+              className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-left text-[11.5px] text-zinc-200 shadow-lg backdrop-blur-md transition hover:border-zinc-700 hover:bg-zinc-900/95 sm:px-3.5 sm:py-2 sm:text-xs"
+            >
+              <Heart className="size-3.5 shrink-0 fill-rose-400/25 text-rose-400" />
+              <span className="truncate">
+                <strong className="font-semibold text-zinc-100">{togetherStats.yearsText}</strong>
+                <span className="mx-1.5 text-zinc-500">•</span>
+                <span className="text-zinc-300">{togetherStats.daysText}</span>
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/80 px-3 py-1.5 text-[11.5px] font-medium text-zinc-300 shadow-lg backdrop-blur-md transition hover:border-rose-400/40 hover:text-zinc-100 sm:px-3.5 sm:py-2 sm:text-xs"
+            >
+              <Heart className="size-3.5 shrink-0 text-rose-400" />
+              <span className="truncate">Definir data do casal</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Telemetria + Botão flutuante "Minha localização" (LocateFixed) + Controles de Zoom no canto inferior direito */}
       <div

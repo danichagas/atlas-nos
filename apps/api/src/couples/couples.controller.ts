@@ -57,7 +57,7 @@ export class CouplesController {
 
   @RequireCouple()
   @Patch('me')
-  @ApiOperation({ summary: 'Atualiza o nome do espaço do casal do usuário autenticado' })
+  @ApiOperation({ summary: 'Atualiza o nome e/ou a data de início/aniversário do espaço do casal' })
   @ApiOkResponse({ type: CoupleMeResponseDto })
   updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateCoupleDto): Promise<CoupleMeResponseDto> {
     return this.couplesService.updateMyCouple(user, dto);

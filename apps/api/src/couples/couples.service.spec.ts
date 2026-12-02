@@ -165,4 +165,84 @@ describe('CouplesService', () => {
       `thumbnails/${coupleId}/m1.webp`,
     ]);
   });
+
+  it('aceita e persiste anniversaryDate (YYYY-MM-DD e remoção com null) em create e updateMyCouple', async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: userA.id, coupleId: null }]),
+      couple: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi
+          .fn()
+          .mockImplementation(
+            async ({ data }: { data: { name: string; anniversaryDate: Date | null; inviteCode: string } }) => ({
+              id: coupleId,
+              name: data.name,
+              anniversaryDate: data.anniversaryDate,
+              inviteCode: data.inviteCode,
+              createdAt: new Date('2026-01-02T00:00:00.000Z'),
+              users: [
+                { id: userA.id, name: userA.name, email: userA.email, avatarUrl: null, createdAt: userA.createdAt },
+              ],
+            }),
+          ),
+      },
+    };
+
+    const updateCouple = vi.fn().mockResolvedValue({});
+    const prisma = {
+      $transaction: (fn: (client: typeof tx) => unknown) => fn(tx),
+      couple: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({ id: coupleId })
+          .mockResolvedValueOnce({
+            id: coupleId,
+            name: 'Daniel e Marcelly',
+            anniversaryDate: new Date('2024-06-12T12:00:00.000Z'),
+            inviteCode: 'A7K9P2',
+            createdAt: new Date('2026-01-02T00:00:00.000Z'),
+            users: [
+              { id: userA.id, name: userA.name, email: userA.email, avatarUrl: null, createdAt: userA.createdAt },
+            ],
+          })
+          .mockResolvedValueOnce({ id: coupleId })
+          .mockResolvedValueOnce({
+            id: coupleId,
+            name: 'Daniel e Marcelly',
+            anniversaryDate: null,
+            inviteCode: 'A7K9P2',
+            createdAt: new Date('2026-01-02T00:00:00.000Z'),
+            users: [
+              { id: userA.id, name: userA.name, email: userA.email, avatarUrl: null, createdAt: userA.createdAt },
+            ],
+          }),
+        update: updateCouple,
+      },
+      memory: {
+        count: vi.fn().mockResolvedValue(0),
+      },
+    } as unknown as PrismaService;
+
+    const service = new CouplesService(prisma);
+
+    const created = await service.create(userA.id, {
+      name: 'Daniel e Marcelly',
+      anniversaryDate: '2024-06-12',
+    });
+    expect(created.anniversaryDate).toEqual(new Date('2024-06-12T12:00:00.000Z'));
+
+    const updatedWithDate = await service.updateMyCouple({ ...userA, coupleId }, { anniversaryDate: '2024-06-12' });
+    expect(updateCouple).toHaveBeenCalledWith({
+      where: { id: coupleId },
+      data: { anniversaryDate: new Date('2024-06-12T12:00:00.000Z') },
+    });
+    expect(updatedWithDate.anniversaryDate).toEqual(new Date('2024-06-12T12:00:00.000Z'));
+
+    const clearedDate = await service.updateMyCouple({ ...userA, coupleId }, { anniversaryDate: null });
+    expect(updateCouple).toHaveBeenLastCalledWith({
+      where: { id: coupleId },
+      data: { anniversaryDate: null },
+    });
+    expect(clearedDate.anniversaryDate).toBeNull();
+  });
 });
