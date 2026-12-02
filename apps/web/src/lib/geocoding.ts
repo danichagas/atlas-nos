@@ -572,3 +572,81 @@ export async function reverseGeocodePlace(lat: number, lng: number, signal?: Abo
   const fallback = item.display_name?.split(',').slice(0, 2).join(',').trim();
   return fallback ? fallback.slice(0, 255) : null;
 }
+
+/**
+ * Busca rápida de cidades, municípios e bairros no Brasil (`BR`) usando Photon + Nominatim
+ * com viés regional leve, permitindo navegar para qualquer cidade do país em PCs sem GPS.
+ */
+export async function searchCitiesAndDistricts(
+  query: string,
+  options: SearchPlacesOptions = {},
+): Promise<GeocodedPlace[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+
+  const { signal } = options;
+  const reference =
+    options.reference && isValidCoordinate(options.reference.lat, options.reference.lng) ? options.reference : null;
+
+  const photonParams = new URLSearchParams({
+    q: trimmed,
+    limit: '10',
+  });
+  if (reference) {
+    photonParams.set('lat', reference.lat.toFixed(4));
+    photonParams.set('lon', reference.lng.toFixed(4));
+    photonParams.set('location_bias_scale', '0.25');
+  }
+
+  const [photonRaw, nominatimItems] = await Promise.all([
+    fetchJson(`${PHOTON_BASE_URL}?${photonParams.toString()}`, signal) as Promise<{
+      features?: PhotonFeature[];
+    } | null>,
+    searchNominatim(trimmed, {
+      signal,
+      viewbox: reference ? buildViewbox(reference, 120) : null,
+      bounded: false,
+    }),
+  ]);
+  if (signal?.aborted) return [];
+
+  const photonCandidates: PlaceCandidate[] = [];
+  if (photonRaw && Array.isArray(photonRaw.features)) {
+    for (const feature of photonRaw.features) {
+      const props = feature.properties;
+      const coordinates = feature.geometry?.coordinates;
+      if (!props || !coordinates || props.countrycode?.toUpperCase() !== 'BR') continue;
+
+      const [lng, lat] = coordinates;
+      if (!isValidCoordinate(lat, lng)) continue;
+
+      const name = props.name?.trim() || props.city?.trim() || props.district?.trim() || '';
+      if (!name) continue;
+
+      photonCandidates.push({
+        osmKey:
+          props.osm_id !== undefined && props.osm_type ? `${normalizeOsmType(props.osm_type)}${props.osm_id}` : null,
+        name,
+        district: props.district?.trim() || props.locality?.trim() || '',
+        street: '',
+        city: props.city?.trim() || props.county?.trim() || '',
+        stateCode: resolveStateCode(props.state),
+        lat,
+        lng,
+      });
+    }
+  }
+
+  const deduped = dedupeCandidates([...photonCandidates, ...nominatimItems]);
+
+  return deduped.slice(0, 7).map((candidate) => ({
+    id: candidate.osmKey ?? `${candidate.lat.toFixed(6)}:${candidate.lng.toFixed(6)}`,
+    primaryName: candidate.name.slice(0, 200),
+    secondaryText: buildSecondaryText(candidate).slice(0, 240),
+    lat: candidate.lat,
+    lng: candidate.lng,
+    distanceMeters: reference
+      ? calculateDistanceMeters(reference.lat, reference.lng, candidate.lat, candidate.lng)
+      : null,
+  }));
+}

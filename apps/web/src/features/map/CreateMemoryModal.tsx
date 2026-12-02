@@ -164,9 +164,13 @@ export function CreateMemoryModal({
   const searchAbortRef = useRef<AbortController | null>(null);
   const reverseAbortRef = useRef<AbortController | null>(null);
 
+  const hasHighPrecisionGps = Boolean(userCoords && userCoords.accuracy <= 300);
   const referencePoint = useMemo(
-    () => (userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : { lat: mapCenter.lat, lng: mapCenter.lng }),
-    [userCoords, mapCenter.lat, mapCenter.lng],
+    () =>
+      hasHighPrecisionGps && userCoords
+        ? { lat: userCoords.lat, lng: userCoords.lng }
+        : { lat: mapCenter.lat, lng: mapCenter.lng },
+    [hasHighPrecisionGps, userCoords, mapCenter.lat, mapCenter.lng],
   );
 
   useEffect(() => {
