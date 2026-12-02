@@ -30,6 +30,6 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
       useClass: JwtAuthGuard,
     },
   ],
-  exports: [AuthService, JwtModule],
+  exports: [AuthService, JwtModule, JwtAuthGuard],
 })
 export class AuthModule {}
