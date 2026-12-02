@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { MediaStatus, MemoryType } from '../generated/prisma/enums.js';
@@ -536,6 +536,344 @@ describe('MemoriesService', () => {
       positionX: 24.5,
       positionY: 68.2,
       zoom: 1.35,
+    });
+  });
+
+  describe('PATCH /memories/:id (update)', () => {
+    it('garante isolamento multi-tenant: retorna 404 quando inexistente e 403 quando pertence a outro casal', async () => {
+      const memoryId = '77777777-7777-4777-8777-777777777777';
+      const prisma = {
+        $queryRaw: vi
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([
+            {
+              id: memoryId,
+              coupleId: otherCoupleId,
+              authorId: '99999999-9999-4999-8999-999999999999',
+              title: 'Memória de Outro Casal',
+              content: 'Privado',
+              type: MemoryType.MEMORY,
+              lat: -23.55,
+              lng: -46.63,
+              placeName: null,
+              memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+              unlockAt: null,
+              unlockRadiusMeters: null,
+              isUnlocked: true,
+              unlockedAt: null,
+              createdAt: new Date('2026-06-12T00:00:00.000Z'),
+            },
+          ]),
+      } as unknown as PrismaService;
+
+      const service = new MemoriesService(prisma, makeStorageMock(), {} as QueueService);
+
+      await expect(service.update(user, memoryId, { title: 'Tentativa' })).rejects.toThrow(NotFoundException);
+      await expect(service.update(user, memoryId, { title: 'Tentativa' })).rejects.toThrow(ForbiddenException);
+    });
+
+    it('atualiza textos, coordenadas PostGIS e apenas o enquadramento da foto existente sem reenviar ao S3', async () => {
+      const memoryId = '33333333-3333-4333-8333-333333333333';
+      const existingMediaId = '44444444-4444-4444-8444-444444444444';
+      const existingMediaRecord = {
+        id: existingMediaId,
+        memoryId,
+        originalKey: `originals/${coupleId}/55555555-5555-4555-8555-555555555555.jpg`,
+        thumbnailKey: `thumbnails/${coupleId}/66666666-6666-4666-8666-666666666666.webp`,
+        mimeType: 'image/jpeg',
+        positionX: 50,
+        positionY: 50,
+        zoom: 1,
+        status: MediaStatus.PROCESSED,
+        createdAt: new Date('2026-06-12T00:00:00.000Z'),
+      };
+
+      const updateMedia = vi.fn().mockResolvedValue({
+        ...existingMediaRecord,
+        positionX: 28,
+        positionY: 72,
+        zoom: 1.6,
+      });
+
+      const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([
+          {
+            id: memoryId,
+            coupleId,
+            authorId: user.id,
+            title: 'Jantar Especial Editado',
+            content: 'Relato atualizado',
+            type: MemoryType.MEMORY,
+            lat: -20.3155,
+            lng: -40.3128,
+            placeName: 'Restaurante Atlântico',
+            memoryDate: new Date('2026-07-01T12:00:00.000Z'),
+            unlockAt: null,
+            unlockRadiusMeters: null,
+            isUnlocked: true,
+            unlockedAt: null,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+        media: {
+          update: updateMedia,
+          delete: vi.fn(),
+        },
+      };
+
+      const prisma = {
+        $queryRaw: vi.fn().mockResolvedValue([
+          {
+            id: memoryId,
+            coupleId,
+            authorId: user.id,
+            title: 'Jantar Especial',
+            content: 'Relato original',
+            type: MemoryType.MEMORY,
+            lat: -23.55,
+            lng: -46.63,
+            placeName: 'Antigo Local',
+            memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+            unlockAt: null,
+            unlockRadiusMeters: null,
+            isUnlocked: true,
+            unlockedAt: null,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+        media: {
+          findMany: vi.fn().mockResolvedValue([existingMediaRecord]),
+        },
+        $transaction: vi.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+      } as unknown as PrismaService;
+
+      const deleteObjectsQuietly = vi.fn().mockResolvedValue(undefined);
+      const publishMediaProcessJob = vi.fn();
+      const storage = {
+        ...makeStorageMock(),
+        deleteObjectsQuietly,
+      } as unknown as StorageService;
+
+      const service = new MemoriesService(prisma, storage, {
+        publishMediaProcessJob,
+      } as unknown as QueueService);
+
+      const updated = await service.update(user, memoryId, {
+        title: 'Jantar Especial Editado',
+        content: 'Relato atualizado',
+        placeName: 'Restaurante Atlântico',
+        memoryDate: '2026-07-01T12:00:00.000Z',
+        lat: -20.3155,
+        lng: -40.3128,
+        media: [
+          {
+            id: existingMediaId,
+            positionX: 28,
+            positionY: 72,
+            zoom: 1.6,
+          },
+        ],
+      });
+
+      expect(updateMedia).toHaveBeenCalledWith({
+        where: { id: existingMediaId },
+        data: { positionX: 28, positionY: 72, zoom: 1.6 },
+      });
+      expect(deleteObjectsQuietly).not.toHaveBeenCalled();
+      expect(publishMediaProcessJob).not.toHaveBeenCalled();
+      expect(updated.title).toBe('Jantar Especial Editado');
+      expect(updated.lat).toBe(-20.3155);
+      expect(updated.media[0]).toMatchObject({
+        id: existingMediaId,
+        positionX: 28,
+        positionY: 72,
+        zoom: 1.6,
+      });
+    });
+
+    it('substitui foto apagando objetos antigos no S3/R2 e enfileirando nova thumbnail no RabbitMQ', async () => {
+      const memoryId = '33333333-3333-4333-8333-333333333333';
+      const oldMedia = {
+        id: '44444444-4444-4444-8444-444444444444',
+        memoryId,
+        originalKey: `originals/${coupleId}/old-photo.jpg`,
+        thumbnailKey: `thumbnails/${coupleId}/old-thumb.webp`,
+        mimeType: 'image/jpeg',
+        positionX: 50,
+        positionY: 50,
+        zoom: 1,
+        status: MediaStatus.PROCESSED,
+        createdAt: new Date('2026-06-12T00:00:00.000Z'),
+      };
+      const newFileKey = `originals/${coupleId}/99999999-9999-4999-8999-999999999999.webp`;
+      const newMediaId = 'aaaaaaaa-1111-4111-8111-111111111111';
+
+      const tx = {
+        $queryRaw: vi.fn().mockResolvedValue([
+          {
+            id: memoryId,
+            coupleId,
+            authorId: user.id,
+            title: 'Com Nova Foto',
+            content: 'Relato',
+            type: MemoryType.MEMORY,
+            lat: -23.55,
+            lng: -46.63,
+            placeName: null,
+            memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+            unlockAt: null,
+            unlockRadiusMeters: null,
+            isUnlocked: true,
+            unlockedAt: null,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+        media: {
+          count: vi.fn().mockResolvedValue(0),
+          create: vi.fn().mockResolvedValue({
+            id: newMediaId,
+            memoryId,
+            originalKey: newFileKey,
+            thumbnailKey: null,
+            mimeType: 'image/webp',
+            positionX: 40,
+            positionY: 60,
+            zoom: 1.25,
+            status: MediaStatus.PENDING,
+            createdAt: new Date('2026-06-13T00:00:00.000Z'),
+          }),
+          delete: vi.fn().mockResolvedValue({}),
+        },
+      };
+
+      const prisma = {
+        $queryRaw: vi.fn().mockResolvedValue([
+          {
+            id: memoryId,
+            coupleId,
+            authorId: user.id,
+            title: 'Com Foto Antiga',
+            content: 'Relato',
+            type: MemoryType.MEMORY,
+            lat: -23.55,
+            lng: -46.63,
+            placeName: null,
+            memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+            unlockAt: null,
+            unlockRadiusMeters: null,
+            isUnlocked: true,
+            unlockedAt: null,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+        ]),
+        media: {
+          findMany: vi.fn().mockResolvedValue([oldMedia]),
+        },
+        $transaction: vi.fn(async (cb: (t: typeof tx) => Promise<unknown>) => cb(tx)),
+      } as unknown as PrismaService;
+
+      const deleteObjectsQuietly = vi.fn().mockResolvedValue(undefined);
+      const publishMediaProcessJob = vi.fn();
+      const storage = {
+        ...makeStorageMock(),
+        deleteObjectsQuietly,
+      } as unknown as StorageService;
+
+      const service = new MemoriesService(prisma, storage, {
+        publishMediaProcessJob,
+      } as unknown as QueueService);
+
+      const updated = await service.update(user, memoryId, {
+        title: 'Com Nova Foto',
+        media: [
+          {
+            fileKey: newFileKey,
+            mimeType: 'image/webp',
+            positionX: 40,
+            positionY: 60,
+            zoom: 1.25,
+          },
+        ],
+      });
+
+      expect(tx.media.delete).toHaveBeenCalledWith({ where: { id: oldMedia.id } });
+      expect(deleteObjectsQuietly).toHaveBeenCalledWith([oldMedia.originalKey, oldMedia.thumbnailKey]);
+      expect(publishMediaProcessJob).toHaveBeenCalledWith({
+        mediaId: newMediaId,
+        originalKey: newFileKey,
+      });
+      expect(updated.media).toHaveLength(1);
+      expect(updated.media[0]?.id).toBe(newMediaId);
+    });
+
+    it('em cápsula trancada permite editar metadados públicos, bloqueia edição de content/media e NUNCA vaza segredos', async () => {
+      const capsuleId = '22222222-2222-4222-8222-222222222222';
+      const lockedCapsuleRow = {
+        id: capsuleId,
+        coupleId,
+        authorId: user.id,
+        title: 'Cápsula Antiga',
+        content: 'CARTA SECRETA CONFIDENCIAL',
+        type: MemoryType.CAPSULE,
+        lat: -23.55,
+        lng: -46.63,
+        placeName: 'Local Inicial',
+        memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+        unlockAt: new Date('2028-01-01T00:00:00.000Z'),
+        unlockRadiusMeters: 150,
+        isUnlocked: false,
+        unlockedAt: null,
+        createdAt: new Date('2026-06-12T00:00:00.000Z'),
+      };
+
+      const prisma = {
+        $queryRaw: vi
+          .fn()
+          .mockResolvedValueOnce([lockedCapsuleRow])
+          .mockResolvedValueOnce([lockedCapsuleRow])
+          .mockResolvedValueOnce([
+            {
+              ...lockedCapsuleRow,
+              title: 'Cápsula Renomeada',
+              content: '',
+              lat: -20.31,
+              lng: -40.29,
+              unlockRadiusMeters: 300,
+            },
+          ]),
+      } as unknown as PrismaService;
+
+      const service = new MemoriesService(prisma, makeStorageMock(), {
+        publishMediaProcessJob: vi.fn(),
+      } as unknown as QueueService);
+
+      await expect(
+        service.update(user, capsuleId, {
+          content: 'Tentativa de sobrescrever carta selada',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      const result = await service.update(user, capsuleId, {
+        title: 'Cápsula Renomeada',
+        lat: -20.31,
+        lng: -40.29,
+        unlockRadiusMeters: 300,
+      });
+
+      expect(result).toEqual({
+        id: capsuleId,
+        type: MemoryType.CAPSULE,
+        title: 'Cápsula Renomeada',
+        content: null,
+        lat: -20.31,
+        lng: -40.29,
+        unlockAt: new Date('2028-01-01T00:00:00.000Z'),
+        unlockRadiusMeters: 300,
+        isUnlocked: false,
+        media: [],
+      });
+      expect(JSON.stringify(result)).not.toContain('CARTA SECRETA CONFIDENCIAL');
     });
   });
 });

@@ -1,4 +1,16 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -13,6 +25,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { RequireCouple } from '../common/guards/couple-isolation.guard.js';
 import type { AuthenticatedUser } from '../common/types/authenticated-user.type.js';
@@ -20,6 +33,7 @@ import type { LockedCapsuleResponse } from './capsule-security.js';
 import { AttemptUnlockDto } from './dto/attempt-unlock.dto.js';
 import { CreateMemoryDto } from './dto/create-memory.dto.js';
 import { MemoryItemResponseDto } from './dto/memory-response.dto.js';
+import { UpdateMemoryDto } from './dto/update-memory.dto.js';
 import { MemoriesService } from './memories.service.js';
 
 @ApiTags('Memories')
@@ -68,6 +82,23 @@ export class MemoriesController {
     @Body() dto: AttemptUnlockDto,
   ): Promise<MemoryItemResponseDto | LockedCapsuleResponse> {
     return this.memoriesService.attemptUnlock(user, id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch(':id')
+  @ApiOperation({
+    summary: 'Edita uma memória ou cápsula do tempo do casal respeitando regras de cápsula trancada e mídia',
+  })
+  @ApiOkResponse({ type: MemoryItemResponseDto })
+  @ApiBadRequestResponse({ description: 'Dados inválidos ou tentativa de alterar conteúdo/mídia de cápsula trancada' })
+  @ApiForbiddenResponse({ description: 'Recurso pertence a outro casal' })
+  @ApiNotFoundResponse({ description: 'Memória ou cápsula não encontrada' })
+  update(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateMemoryDto,
+  ): Promise<MemoryItemResponseDto | LockedCapsuleResponse> {
+    return this.memoriesService.update(user, id, dto);
   }
 
   @Delete(':id')
