@@ -49,10 +49,14 @@ body,
   mix-blend-mode: overlay;
 }
 
-/* Calibração escura do Leaflet (CartoDB Dark Matter) */
+/* Calibração escura do Leaflet (OpenStreetMap em modo escuro) */
 .atlas-leaflet-map.leaflet-container {
   background-color: #09090b;
   font-family: var(--font-sans);
+}
+
+.atlas-dark-tiles {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(94%) saturate(70%);
 }
 
 .atlas-leaflet-map .leaflet-control-attribution {

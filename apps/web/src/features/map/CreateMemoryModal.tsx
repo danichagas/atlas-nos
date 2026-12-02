@@ -26,7 +26,6 @@ import {
 } from 'react';
 import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import { FramedPhoto } from '../../components/FramedPhoto.tsx';
-import { env } from '../../config/env.ts';
 import { ApiError, apiRequest, uploadFileToPresignedUrl } from '../../lib/api.ts';
 import { formatDistance, type GeocodedPlace, reverseGeocodePlace, searchPlaces } from '../../lib/geocoding.ts';
 import type {
@@ -44,9 +43,8 @@ const ALLOWED_TYPES: readonly AllowedMediaMimeType[] = ['image/jpeg', 'image/png
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB
 const RADIUS_PRESETS = [50, 150, 300, 1000] as const;
 const SEARCH_DEBOUNCE_MS = 500;
-const MINI_MAP_TILE_URL = env.cartoApiKey
-  ? `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(env.cartoApiKey)}`
-  : 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
 
 interface CreateMemoryModalProps {
   isOpen: boolean;
@@ -824,9 +822,14 @@ export function CreateMemoryModal({
                   zoom={18}
                   zoomControl={false}
                   attributionControl={false}
-                  className="h-full w-full cursor-crosshair"
+                  className="atlas-leaflet-map h-full w-full cursor-crosshair"
                 >
-                  <TileLayer url={MINI_MAP_TILE_URL} subdomains="abcd" maxZoom={20} />
+                  <TileLayer
+                    url={OSM_TILE_URL}
+                    attribution={OSM_ATTRIBUTION}
+                    maxZoom={19}
+                    className="atlas-dark-tiles"
+                  />
                   <MiniMapSync
                     lat={coords.lat}
                     lng={coords.lng}

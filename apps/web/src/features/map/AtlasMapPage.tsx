@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { Navigate } from 'react-router-dom';
 import { ConfirmLogoutModal } from '../../components/ConfirmLogoutModal.tsx';
-import { env } from '../../config/env.ts';
 import { ApiError, apiRequest } from '../../lib/api.ts';
 import { calculateDistanceMeters, formatDmsCoordinates } from '../../lib/geo.ts';
 import { getSavedLastLocation, type SavedCityLocation, saveLastLocation } from '../../lib/last-location.ts';
@@ -28,10 +27,9 @@ const BRAZIL_NEUTRAL_CENTER: [number, number] = [-14.235, -51.925];
 const BRAZIL_NEUTRAL_ZOOM = 4;
 const INITIAL_LOCATION_ZOOM = 16;
 
-// Tema escuro único e fixo: CartoDB Dark Matter
-const CARTO_DARK_MATTER_URL = env.cartoApiKey
-  ? `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(env.cartoApiKey)}`
-  : 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+// Tema escuro fixo sem API key: OpenStreetMap estilizado via .atlas-dark-tiles
+const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const OSM_ATTRIBUTION = '© OpenStreetMap contributors';
 
 interface FlyCommand {
   lat: number;
@@ -611,19 +609,14 @@ export function AtlasMapPage() {
           </div>
         )}
 
-      {/* Mapa Tela Cheia 100vw x 100vh — Tema escuro fixo CartoDB Dark Matter */}
+      {/* Mapa Tela Cheia 100vw x 100vh — OpenStreetMap em modo escuro */}
       <MapContainer
         center={BRAZIL_NEUTRAL_CENTER}
         zoom={BRAZIL_NEUTRAL_ZOOM}
         zoomControl={false}
         className={`atlas-leaflet-map h-screen w-screen ${adjustingPinOnMap ? 'cursor-crosshair' : ''}`}
       >
-        <TileLayer
-          url={CARTO_DARK_MATTER_URL}
-          subdomains="abcd"
-          maxZoom={20}
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-        />
+        <TileLayer url={OSM_TILE_URL} attribution={OSM_ATTRIBUTION} maxZoom={19} className="atlas-dark-tiles" />
 
         <MapInteractions
           adjustingCreationPin={createModalOpen && adjustingPinOnMap}
