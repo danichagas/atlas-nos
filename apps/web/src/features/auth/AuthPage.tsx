@@ -2,7 +2,6 @@ import { Compass, Eye, EyeOff, Loader2, Lock, Sparkles } from 'lucide-react';
 import { type FormEvent, type MouseEvent, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../lib/api.ts';
-import { formatDmsCoordinates } from '../../lib/geo.ts';
 import type { AuthResponse } from '../../types/api.ts';
 import { useAuth } from './auth-context.ts';
 
@@ -34,8 +33,6 @@ export function AuthPage() {
     setReticle({ x, y });
   }
 
-  const previewLat = -23.54 + (0.5 - reticle.y) * 0.16;
-  const previewLng = -46.63 + (reticle.x - 0.5) * 0.18;
   const needleAngle = Math.round((reticle.x - 0.5) * 34 + (reticle.y - 0.5) * -22);
 
   function switchMode(next: AuthMode) {
@@ -100,10 +97,6 @@ export function AuthPage() {
           </span>
           <span className="font-serif text-lg tracking-tight text-zinc-100">Atlas NÓS</span>
         </div>
-
-        <span className="hidden font-mono text-[11px] text-zinc-500 sm:inline">
-          {formatDmsCoordinates(previewLat, previewLng)}
-        </span>
       </header>
 
       <div className="relative z-10 mx-auto grid min-h-[calc(100vh-4.5rem)] max-w-6xl grid-cols-1 items-center gap-12 px-6 py-10 sm:px-10 lg:grid-cols-12 lg:gap-16">
