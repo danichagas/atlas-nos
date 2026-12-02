@@ -17,6 +17,7 @@ import {
 import type { AttemptUnlockDto } from './dto/attempt-unlock.dto.js';
 import type { CreateMemoryDto } from './dto/create-memory.dto.js';
 import type { MemoryItemResponseDto, MemoryMediaItemResponseDto } from './dto/memory-response.dto.js';
+import type { UpdateMemoryDto } from './dto/update-memory.dto.js';
 
 interface MemorySqlRow {
   id: string;
@@ -342,6 +343,257 @@ export class MemoriesService {
     );
   }
 
+  async update(
+    user: AuthenticatedUser,
+    memoryId: string,
+    dto: UpdateMemoryDto,
+  ): Promise<MemoryItemResponseDto | LockedCapsuleResponse> {
+    const coupleId = user.coupleId;
+    assertCoupleOwnership(coupleId, coupleId ?? '');
+
+    const existingRows = await this.prisma.$queryRaw<MemorySqlRow[]>`
+      SELECT
+        m."id",
+        m."coupleId",
+        m."authorId",
+        m."title",
+        m."content",
+        m."type",
+        ST_Y(m."location"::geometry) AS "lat",
+        ST_X(m."location"::geometry) AS "lng",
+        m."placeName",
+        m."memoryDate",
+        m."unlockAt",
+        m."unlockRadiusMeters",
+        m."isUnlocked",
+        m."unlockedAt",
+        m."createdAt"
+      FROM "Memory" m
+      WHERE m."id" = ${memoryId}::uuid
+    `;
+
+    const existing = existingRows[0];
+    if (!existing) {
+      throw new NotFoundException('Memória ou cápsula não encontrada');
+    }
+
+    assertCoupleOwnership(coupleId, existing.coupleId);
+
+    const isLockedCapsule = existing.type === MemoryType.CAPSULE && !existing.isUnlocked;
+
+    const nextTitle = dto.title ?? existing.title;
+    const nextPlaceName = dto.placeName !== undefined ? dto.placeName : existing.placeName;
+    const nextMemoryDate = dto.memoryDate !== undefined ? new Date(dto.memoryDate) : existing.memoryDate;
+    const nextLat = dto.lat !== undefined ? dto.lat : Number(existing.lat);
+    const nextLng = dto.lng !== undefined ? dto.lng : Number(existing.lng);
+
+    if (isLockedCapsule) {
+      if (dto.content !== undefined || dto.media !== undefined || dto.removeMedia !== undefined) {
+        throw new BadRequestException('Não é permitido alterar o conteúdo ou a mídia de uma cápsula ainda trancada');
+      }
+
+      const nextUnlockAt =
+        dto.unlockAt === undefined ? existing.unlockAt : dto.unlockAt ? new Date(dto.unlockAt) : null;
+      const nextUnlockRadiusMeters =
+        dto.unlockRadiusMeters === undefined ? existing.unlockRadiusMeters : dto.unlockRadiusMeters;
+
+      if (!nextUnlockAt && nextUnlockRadiusMeters === null) {
+        throw new BadRequestException(
+          'Cápsulas do tempo exigem ao menos uma regra de abertura (unlockAt e/ou unlockRadiusMeters)',
+        );
+      }
+
+      const updatedLockedRows = await this.prisma.$queryRaw<MemorySqlRow[]>`
+        UPDATE "Memory"
+        SET
+          "title" = ${nextTitle},
+          "placeName" = ${nextPlaceName},
+          "memoryDate" = ${nextMemoryDate},
+          "location" = ST_SetSRID(ST_MakePoint(${nextLng}, ${nextLat}), 4326)::geography,
+          "unlockAt" = ${nextUnlockAt},
+          "unlockRadiusMeters" = ${nextUnlockRadiusMeters}
+        WHERE "id" = ${existing.id}::uuid AND "coupleId" = ${coupleId}::uuid
+        RETURNING
+          "id",
+          "coupleId",
+          "authorId",
+          "title",
+          '' AS "content",
+          "type",
+          ST_Y("location"::geometry) AS "lat",
+          ST_X("location"::geometry) AS "lng",
+          "placeName",
+          "memoryDate",
+          "unlockAt",
+          "unlockRadiusMeters",
+          "isUnlocked",
+          "unlockedAt",
+          "createdAt"
+      `;
+
+      const updatedLocked = updatedLockedRows[0]!;
+      return serializeMemoryForClient({ ...updatedLocked, media: [] }, (media) => this.resolveMediaUrls(media));
+    }
+
+    if (existing.type === MemoryType.MEMORY && (dto.unlockAt !== undefined || dto.unlockRadiusMeters !== undefined)) {
+      throw new BadRequestException('unlockAt e unlockRadiusMeters só podem ser informados quando type = CAPSULE');
+    }
+
+    const newFileKeys: string[] = [];
+    if (dto.media) {
+      const seenKeys = new Set<string>();
+      for (const item of dto.media) {
+        if (item.fileKey !== undefined) {
+          if (!item.mimeType) {
+            throw new BadRequestException('mimeType é obrigatório ao enviar um novo fileKey');
+          }
+          this.storageService.parseAndAssertCoupleOriginalKey(coupleId, item.fileKey);
+          const normalizedKey = item.fileKey.trim().toLowerCase();
+          if (seenKeys.has(normalizedKey)) {
+            throw new BadRequestException('Não é permitido anexar o mesmo arquivo de mídia mais de uma vez');
+          }
+          seenKeys.add(normalizedKey);
+          newFileKeys.push(item.fileKey.trim());
+        }
+      }
+    }
+
+    const existingMedia = await this.prisma.media.findMany({
+      where: { memoryId: existing.id },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const nextContent = dto.content ?? existing.content;
+    const keysToDelete: string[] = [];
+    const newlyCreatedMedia: RawMediaRecord[] = [];
+
+    const { updatedMemory, finalMedia } = await this.prisma.$transaction(async (tx) => {
+      if (newFileKeys.length > 0) {
+        const alreadyBoundCount = await tx.media.count({
+          where: {
+            originalKey: { in: newFileKeys },
+            memoryId: { not: existing.id },
+          },
+        });
+        if (alreadyBoundCount > 0) {
+          throw new BadRequestException('Uma ou mais mídias informadas já pertencem a outra lembrança');
+        }
+      }
+
+      const updatedRows = await tx.$queryRaw<MemorySqlRow[]>`
+        UPDATE "Memory"
+        SET
+          "title" = ${nextTitle},
+          "content" = ${nextContent},
+          "placeName" = ${nextPlaceName},
+          "memoryDate" = ${nextMemoryDate},
+          "location" = ST_SetSRID(ST_MakePoint(${nextLng}, ${nextLat}), 4326)::geography
+        WHERE "id" = ${existing.id}::uuid AND "coupleId" = ${coupleId}::uuid
+        RETURNING
+          "id",
+          "coupleId",
+          "authorId",
+          "title",
+          "content",
+          "type",
+          ST_Y("location"::geometry) AS "lat",
+          ST_X("location"::geometry) AS "lng",
+          "placeName",
+          "memoryDate",
+          "unlockAt",
+          "unlockRadiusMeters",
+          "isUnlocked",
+          "unlockedAt",
+          "createdAt"
+      `;
+
+      const memoryRow = updatedRows[0]!;
+      const shouldRemoveAllMedia = dto.removeMedia === true || (Array.isArray(dto.media) && dto.media.length === 0);
+
+      if (shouldRemoveAllMedia) {
+        for (const oldMedia of existingMedia) {
+          keysToDelete.push(oldMedia.originalKey);
+          if (oldMedia.thumbnailKey) {
+            keysToDelete.push(oldMedia.thumbnailKey);
+          }
+        }
+        if (existingMedia.length > 0) {
+          await tx.media.deleteMany({ where: { memoryId: existing.id } });
+        }
+        return { updatedMemory: memoryRow, finalMedia: [] as RawMediaRecord[] };
+      }
+
+      if (Array.isArray(dto.media) && dto.media.length > 0) {
+        const keptMediaIds = new Set<string>();
+        const nextMediaList: RawMediaRecord[] = [];
+
+        for (const item of dto.media) {
+          if (item.fileKey !== undefined) {
+            const createdRow = await tx.media.create({
+              data: {
+                memoryId: existing.id,
+                originalKey: item.fileKey,
+                mimeType: item.mimeType!,
+                positionX: item.positionX ?? 50,
+                positionY: item.positionY ?? 50,
+                zoom: item.zoom ?? 1,
+                status: MediaStatus.PENDING,
+              },
+            });
+            nextMediaList.push(createdRow);
+            newlyCreatedMedia.push(createdRow);
+          } else {
+            const targetExisting = item.id
+              ? existingMedia.find((candidate) => candidate.id === item.id)
+              : existingMedia[0];
+
+            if (!targetExisting || keptMediaIds.has(targetExisting.id)) {
+              throw new BadRequestException('Mídia existente informada não pertence a esta lembrança');
+            }
+
+            keptMediaIds.add(targetExisting.id);
+            const updatedRow = await tx.media.update({
+              where: { id: targetExisting.id },
+              data: {
+                ...(item.positionX !== undefined ? { positionX: item.positionX } : {}),
+                ...(item.positionY !== undefined ? { positionY: item.positionY } : {}),
+                ...(item.zoom !== undefined ? { zoom: item.zoom } : {}),
+              },
+            });
+            nextMediaList.push(updatedRow);
+          }
+        }
+
+        for (const oldMedia of existingMedia) {
+          if (!keptMediaIds.has(oldMedia.id)) {
+            await tx.media.delete({ where: { id: oldMedia.id } });
+            keysToDelete.push(oldMedia.originalKey);
+            if (oldMedia.thumbnailKey) {
+              keysToDelete.push(oldMedia.thumbnailKey);
+            }
+          }
+        }
+
+        return { updatedMemory: memoryRow, finalMedia: nextMediaList };
+      }
+
+      return { updatedMemory: memoryRow, finalMedia: existingMedia };
+    });
+
+    if (keysToDelete.length > 0) {
+      await this.cleanupStorageKeys(keysToDelete);
+    }
+
+    for (const createdMedia of newlyCreatedMedia) {
+      this.queueService.publishMediaProcessJob({
+        mediaId: createdMedia.id,
+        originalKey: createdMedia.originalKey,
+      });
+    }
+
+    return serializeMemoryForClient({ ...updatedMemory, media: finalMedia }, (media) => this.resolveMediaUrls(media));
+  }
+
   async remove(user: AuthenticatedUser, memoryId: string): Promise<void> {
     const coupleId = user.coupleId;
     assertCoupleOwnership(coupleId, coupleId ?? '');
@@ -378,7 +630,17 @@ export class MemoriesService {
       }
     }
 
-    await Promise.all(keysToDelete.map((key) => this.storageService.deleteObjectQuietly(key)));
+    if (keysToDelete.length > 0) {
+      await this.cleanupStorageKeys(keysToDelete);
+    }
+  }
+
+  private async cleanupStorageKeys(keys: string[]): Promise<void> {
+    if (typeof this.storageService.deleteObjectsQuietly === 'function') {
+      await this.storageService.deleteObjectsQuietly(keys);
+      return;
+    }
+    await Promise.all(keys.map((key) => this.storageService.deleteObjectQuietly(key)));
   }
 
   private async resolveMediaUrls(mediaList: RawMediaRecord[]): Promise<MemoryMediaItemResponseDto[]> {

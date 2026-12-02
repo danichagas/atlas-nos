@@ -5,9 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, MapContainer, Marker, TileLayer, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import { Navigate } from 'react-router-dom';
 import { ConfirmLogoutModal } from '../../components/ConfirmLogoutModal.tsx';
-import { env } from '../../config/env.ts';
 import { ApiError, apiRequest } from '../../lib/api.ts';
-import { formatDmsCoordinates } from '../../lib/geo.ts';
+import { calculateDistanceMeters, formatDmsCoordinates } from '../../lib/geo.ts';
 import { getSavedLastLocation, type SavedCityLocation, saveLastLocation } from '../../lib/last-location.ts';
 import type { CoupleMeResponse, MemoryItem, MemoryType } from '../../types/api.ts';
 import { useAuth } from '../auth/auth-context.ts';
@@ -21,24 +20,15 @@ import {
   getPinVisualKind,
 } from './map-pins.ts';
 import { type ActivePosition, MemoryDrawer } from './MemoryDrawer.tsx';
-import { type BasemapStyle, type MapFilter, TopAtlasBar } from './TopAtlasBar.tsx';
+import { type MapFilter, TopAtlasBar } from './TopAtlasBar.tsx';
 
-// Visão neutra do Brasil (Prioridade 2 de fallback — sem fixar em uma cidade arbitrária)
+// Visão neutra do Brasil (usada apenas antes da primeira coordenada ser resolvida)
 const BRAZIL_NEUTRAL_CENTER: [number, number] = [-14.235, -51.925];
 const BRAZIL_NEUTRAL_ZOOM = 4;
+const INITIAL_LOCATION_ZOOM = 16;
 
-// Camadas Google Maps (Roadmap & Satélite Híbrido em pt-BR) + Esri Nocturne + OSM Ruas
+// Camada escura padrão fixa ("Google Escuro" em pt-BR)
 const GOOGLE_ROADMAP_URL = 'https://mt{s}.google.com/vt/lyrs=m&hl=pt-BR&x={x}&y={y}&z={z}';
-const GOOGLE_HYBRID_URL = 'https://mt{s}.google.com/vt/lyrs=y&hl=pt-BR&x={x}&y={y}&z={z}';
-const ESRI_DARK_BASE_URL =
-  'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
-const ESRI_DARK_LABELS_URL =
-  'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}';
-const OSM_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-
-function resolveZoomForAccuracy(accuracyMeters: number): number {
-  return accuracyMeters <= 50 ? 17 : 15;
-}
 
 interface FlyCommand {
   lat: number;
@@ -114,64 +104,63 @@ function MapControllerBridge({
 }) {
   const map = useMap();
   const appliedSeqRef = useRef(0);
-  const hasCenteredOnHighPrecisionGpsRef = useRef(false);
-  const hasAppliedFallbackRef = useRef(false);
-  const bestCenteredAccuracyRef = useRef(Number.POSITIVE_INFINITY);
+  const hasInitialCentered = useRef(false);
 
   useEffect(() => {
     mapRef.current = map;
   }, [map, mapRef]);
 
-  // Prioridade de posicionamento inicial ao abrir o mapa:
-  // 1. GPS de alta precisão (accuracy <= 300m, típico de celular): centraliza em [lat, lng] (e refina suavemente se melhorar).
-  // 2. Localização de baixa precisão (accuracy > 300m, típico de IP em desktop) ou erro de GPS:
-  //    prioriza a última cidade escolhida em localStorage (atlas_last_location) ou a lembrança/cápsula mais recente do casal,
-  //    evitando jogar o usuário de PC em outra cidade errada.
+  // Zoom automático inicial ao abrir o site (executado uma única vez via hasInitialCentered):
+  // - Prioriza a geolocalização do navegador sempre que obtida dentro da região/país;
+  // - Usa a última cidade salva em localStorage ou a memória mais recente como fallback apenas se a permissão
+  //   falhar/der timeout ou o IP cair a centenas/milhares de km em outro estado.
   useEffect(() => {
-    if (userHasDraggedRef.current) return;
+    if (hasInitialCentered.current) return;
 
-    if (locationCoords && locationCoords.accuracy <= 300) {
-      if (!hasCenteredOnHighPrecisionGpsRef.current) {
-        hasCenteredOnHighPrecisionGpsRef.current = true;
-        bestCenteredAccuracyRef.current = locationCoords.accuracy;
-        map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracy), {
-          duration: 1.4,
-        });
-        return;
-      }
-
-      const crossedIntoPrecise = bestCenteredAccuracyRef.current > 50 && locationCoords.accuracy <= 50;
-      const tightenedSignificantly =
-        bestCenteredAccuracyRef.current > 35 && locationCoords.accuracy <= bestCenteredAccuracyRef.current * 0.6;
-
-      if (crossedIntoPrecise || tightenedSignificantly) {
-        bestCenteredAccuracyRef.current = locationCoords.accuracy;
-        map.flyTo([locationCoords.lat, locationCoords.lng], resolveZoomForAccuracy(locationCoords.accuracy), {
-          duration: 1.1,
-        });
-      }
+    if (userHasDraggedRef.current) {
+      hasInitialCentered.current = true;
       return;
     }
 
-    const isLowAccuracyIpFix = locationCoords !== null && locationCoords.accuracy > 300;
-    const isGpsUnavailable = locationStatus === 'error';
+    const latestMemory = pickMostRecentMemory(memories);
+    const fallbackAnchor = savedCity ?? latestMemory;
 
-    if (
-      !hasCenteredOnHighPrecisionGpsRef.current &&
-      !hasAppliedFallbackRef.current &&
-      (isLowAccuracyIpFix || isGpsUnavailable)
-    ) {
+    if (locationCoords) {
+      const isCoarseIpFix = locationCoords.accuracy > 1000;
+      if (isCoarseIpFix && !savedCity && memoriesLoading) {
+        return;
+      }
+
+      const isOutsideCountry =
+        locationCoords.lat < -34 || locationCoords.lat > 6 || locationCoords.lng < -74 || locationCoords.lng > -32;
+
+      const isDistantStateIpOutlier =
+        isCoarseIpFix &&
+        fallbackAnchor !== null &&
+        calculateDistanceMeters(locationCoords.lat, locationCoords.lng, fallbackAnchor.lat, fallbackAnchor.lng) >
+          300_000;
+
+      const targetPoint =
+        (isOutsideCountry || isDistantStateIpOutlier) && fallbackAnchor
+          ? { lat: fallbackAnchor.lat, lng: fallbackAnchor.lng }
+          : { lat: locationCoords.lat, lng: locationCoords.lng };
+
+      hasInitialCentered.current = true;
+      map.flyTo([targetPoint.lat, targetPoint.lng], INITIAL_LOCATION_ZOOM, { duration: 1.2 });
+      return;
+    }
+
+    if (locationStatus === 'error') {
       if (savedCity) {
-        hasAppliedFallbackRef.current = true;
-        map.flyTo([savedCity.lat, savedCity.lng], 14, { duration: 1.2 });
+        hasInitialCentered.current = true;
+        map.flyTo([savedCity.lat, savedCity.lng], INITIAL_LOCATION_ZOOM, { duration: 1.2 });
         return;
       }
 
       if (!memoriesLoading) {
-        hasAppliedFallbackRef.current = true;
-        const latestMemory = pickMostRecentMemory(memories);
+        hasInitialCentered.current = true;
         if (latestMemory) {
-          map.flyTo([latestMemory.lat, latestMemory.lng], 14, { duration: 1.2 });
+          map.flyTo([latestMemory.lat, latestMemory.lng], INITIAL_LOCATION_ZOOM, { duration: 1.2 });
         }
       }
     }
@@ -211,7 +200,6 @@ export function AtlasMapPage() {
   const userHasDraggedRef = useRef(false);
 
   const [filter, setFilter] = useState<MapFilter>('ALL');
-  const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>('google-dark');
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [justUnlockedId, setJustUnlockedId] = useState<string | null>(null);
   const [isUnlocking, setIsUnlocking] = useState(false);
@@ -235,8 +223,9 @@ export function AtlasMapPage() {
   const [zoomLevel, setZoomLevel] = useState(BRAZIL_NEUTRAL_ZOOM);
   const [flyTarget, setFlyTarget] = useState<FlyCommand | null>(null);
 
-  // Estado controlado da criação de memória / cápsula e ajuste fino do pin no mapa
+  // Estado controlado da criação / edição de memória ou cápsula e ajuste fino do pin no mapa
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [editingMemory, setEditingMemory] = useState<MemoryItem | null>(null);
   const [createSessionSeq, setCreateSessionSeq] = useState(0);
   const [reverseLookupRequest, setReverseLookupRequest] = useState<{ seq: number; overwrite: boolean }>({
     seq: 0,
@@ -321,10 +310,21 @@ export function AtlasMapPage() {
   );
 
   const openCreateAt = useCallback((lat: number, lng: number, preferredType: MemoryType = 'MEMORY') => {
+    setEditingMemory(null);
     setDraftCoords({ lat, lng });
     setDraftType(preferredType);
     setCreateSessionSeq((prev) => prev + 1);
     setReverseLookupRequest((prev) => ({ seq: prev.seq + 1, overwrite: false }));
+    setAdjustingPinOnMap(false);
+    setCreateModalOpen(true);
+  }, []);
+
+  const openEditMemory = useCallback((memory: MemoryItem) => {
+    setEditingMemory(memory);
+    setDraftCoords({ lat: memory.lat, lng: memory.lng });
+    setDraftType(memory.type);
+    setCreateSessionSeq((prev) => prev + 1);
+    setReverseLookupRequest({ seq: 0, overwrite: false });
     setAdjustingPinOnMap(false);
     setCreateModalOpen(true);
   }, []);
@@ -340,19 +340,13 @@ export function AtlasMapPage() {
 
   function handleLocateMeClick() {
     setLocationNoticeDismissed(false);
-    userHasDraggedRef.current = false;
 
     if (userLocation.coords) {
-      triggerFly(
-        userLocation.coords.lat,
-        userLocation.coords.lng,
-        resolveZoomForAccuracy(userLocation.coords.accuracy),
-        1.2,
-      );
+      triggerFly(userLocation.coords.lat, userLocation.coords.lng, INITIAL_LOCATION_ZOOM, 1.2);
     }
 
     userLocation.requestLocation((fresh) => {
-      triggerFly(fresh.lat, fresh.lng, resolveZoomForAccuracy(fresh.accuracy), 1.2);
+      triggerFly(fresh.lat, fresh.lng, INITIAL_LOCATION_ZOOM, 1.2);
     });
   }
 
@@ -446,12 +440,6 @@ export function AtlasMapPage() {
     return <Navigate to="/onboarding" replace />;
   }
 
-  const cartoTileUrl = env.cartoApiKey
-    ? `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(env.cartoApiKey)}`
-    : null;
-
-  const isLightMap = basemapStyle === 'google-standard';
-
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#09090B]">
       <TopAtlasBar
@@ -463,11 +451,9 @@ export function AtlasMapPage() {
         capsulesCount={capsulesCount}
         lockedCapsulesCount={lockedCapsulesCount}
         filter={filter}
-        basemapStyle={basemapStyle}
         mapCenter={mapCenter}
         activeCityName={savedCity?.name ?? null}
         onFilterChange={setFilter}
-        onBasemapStyleChange={setBasemapStyle}
         onSelectMemoryFromIndex={handleSelectPin}
         onJumpToCity={handleJumpToCity}
         onOpenProfileClick={() => setProfileModalOpen(true)}
@@ -622,74 +608,21 @@ export function AtlasMapPage() {
           </div>
         )}
 
-      {/* Mapa Tela Cheia 100vw x 100vh */}
+      {/* Mapa Tela Cheia 100vw x 100vh — Camada Google Escuro fixa */}
       <MapContainer
         center={BRAZIL_NEUTRAL_CENTER}
         zoom={BRAZIL_NEUTRAL_ZOOM}
         zoomControl={false}
         className={`atlas-leaflet-map h-screen w-screen ${adjustingPinOnMap ? 'cursor-crosshair' : ''}`}
       >
-        {basemapStyle === 'google-dark' ? (
-          <TileLayer
-            key="google-dark"
-            url={GOOGLE_ROADMAP_URL}
-            subdomains={['0', '1', '2', '3']}
-            maxZoom={21}
-            className="atlas-tiles-google-dark"
-            attribution="Map data &copy; Google"
-          />
-        ) : basemapStyle === 'google-standard' ? (
-          <TileLayer
-            key="google-standard"
-            url={GOOGLE_ROADMAP_URL}
-            subdomains={['0', '1', '2', '3']}
-            maxZoom={21}
-            attribution="Map data &copy; Google"
-          />
-        ) : basemapStyle === 'google-hybrid' ? (
-          <TileLayer
-            key="google-hybrid"
-            url={GOOGLE_HYBRID_URL}
-            subdomains={['0', '1', '2', '3']}
-            maxZoom={21}
-            attribution="Imagery &amp; Map data &copy; Google"
-          />
-        ) : basemapStyle === 'streets' ? (
-          <TileLayer
-            key="osm-nocturne"
-            url={OSM_URL}
-            maxNativeZoom={19}
-            maxZoom={20}
-            className="atlas-tiles-osm-nocturne"
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          />
-        ) : cartoTileUrl ? (
-          <TileLayer
-            key="carto-dark"
-            url={cartoTileUrl}
-            subdomains="abcd"
-            maxZoom={20}
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
-          />
-        ) : (
-          <>
-            <TileLayer
-              key="esri-dark-base"
-              url={ESRI_DARK_BASE_URL}
-              maxNativeZoom={16}
-              maxZoom={20}
-              className="atlas-tiles-esri-base"
-              attribution="Tiles &copy; Esri &mdash; Esri, DeLorme, HERE, MapmyIndia"
-            />
-            <TileLayer
-              key="esri-dark-labels"
-              url={ESRI_DARK_LABELS_URL}
-              maxNativeZoom={16}
-              maxZoom={20}
-              className="atlas-tiles-esri-labels"
-            />
-          </>
-        )}
+        <TileLayer
+          key="google-dark"
+          url={GOOGLE_ROADMAP_URL}
+          subdomains={['0', '1', '2', '3']}
+          maxZoom={21}
+          className="atlas-tiles-google-dark"
+          attribution="Map data &copy; Google"
+        />
 
         <MapInteractions
           adjustingCreationPin={createModalOpen && adjustingPinOnMap}
@@ -773,24 +706,26 @@ export function AtlasMapPage() {
             );
           })}
 
-        {filteredMemories.map((item) => {
-          const kind = getPinVisualKind(item);
-          const isSelected = item.id === selectedMemoryId;
-          return (
-            <Marker
-              key={`${item.id}-${kind}-${String(isSelected)}`}
-              position={[item.lat, item.lng]}
-              icon={createMemoryPinIcon(kind, isSelected)}
-              eventHandlers={{
-                click: () => handleSelectPin(item),
-              }}
-            >
-              <Tooltip direction="top" offset={[0, -38]} className="atlas-pin-tooltip">
-                <span className="font-medium">{item.title}</span>
-              </Tooltip>
-            </Marker>
-          );
-        })}
+        {filteredMemories
+          .filter((item) => !(createModalOpen && editingMemory?.id === item.id))
+          .map((item) => {
+            const kind = getPinVisualKind(item);
+            const isSelected = item.id === selectedMemoryId;
+            return (
+              <Marker
+                key={`${item.id}-${kind}-${String(isSelected)}`}
+                position={[item.lat, item.lng]}
+                icon={createMemoryPinIcon(kind, isSelected)}
+                eventHandlers={{
+                  click: () => handleSelectPin(item),
+                }}
+              >
+                <Tooltip direction="top" offset={[0, -38]} className="atlas-pin-tooltip">
+                  <span className="font-medium">{item.title}</span>
+                </Tooltip>
+              </Marker>
+            );
+          })}
       </MapContainer>
 
       {/* Vinheta periférica */}
@@ -798,9 +733,7 @@ export function AtlasMapPage() {
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-[800]"
         style={{
-          background: isLightMap
-            ? 'radial-gradient(ellipse at center, transparent 74%, rgba(9, 9, 11, 0.22) 100%)'
-            : 'radial-gradient(ellipse at center, transparent 58%, rgba(9, 9, 11, 0.65) 100%)',
+          background: 'radial-gradient(ellipse at center, transparent 58%, rgba(9, 9, 11, 0.65) 100%)',
         }}
       />
       <div aria-hidden="true" className="atlas-grain pointer-events-none fixed inset-0 z-[801]" />
@@ -867,6 +800,7 @@ export function AtlasMapPage() {
           setSelectedMemoryId(null);
           setUnlockError(null);
         }}
+        onEditMemory={openEditMemory}
         onAttemptUnlock={(memory) => void handleAttemptUnlock(memory)}
         onDeleteMemory={(memory) => void handleDeleteMemory(memory)}
       />
@@ -875,6 +809,7 @@ export function AtlasMapPage() {
         key={`create-${createSessionSeq}`}
         isOpen={createModalOpen}
         isAdjustingOnFullMap={adjustingPinOnMap}
+        editingMemory={editingMemory}
         coords={draftCoords}
         mapCenter={mapCenter}
         type={draftType}
@@ -896,15 +831,29 @@ export function AtlasMapPage() {
         }}
         onClose={() => {
           setAdjustingPinOnMap(false);
+          setEditingMemory(null);
           setCreateModalOpen(false);
         }}
         onCreated={(created) => {
           setAdjustingPinOnMap(false);
+          setEditingMemory(null);
           setCreateModalOpen(false);
           void queryClient.invalidateQueries({ queryKey: ['memories'] });
           void queryClient.invalidateQueries({ queryKey: ['couples', 'me'] });
           setSelectedMemoryId(created.id);
           triggerFly(created.lat, created.lng, 17);
+        }}
+        onUpdated={(updated) => {
+          setAdjustingPinOnMap(false);
+          setEditingMemory(null);
+          setCreateModalOpen(false);
+          queryClient.setQueryData<MemoryItem[]>(['memories'], (prev) =>
+            (prev ?? []).map((item) => (item.id === updated.id ? updated : item)),
+          );
+          void queryClient.invalidateQueries({ queryKey: ['memories'] });
+          void queryClient.invalidateQueries({ queryKey: ['couples', 'me'] });
+          setSelectedMemoryId(updated.id);
+          triggerFly(updated.lat, updated.lng, 16);
         }}
       />
 

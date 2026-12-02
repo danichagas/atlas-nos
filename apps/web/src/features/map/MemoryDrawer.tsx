@@ -8,6 +8,7 @@ import {
   Lock,
   MapPin,
   Navigation,
+  Pencil,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -38,6 +39,7 @@ interface MemoryDrawerProps {
   unlockError: string | null;
   justUnlocked: boolean;
   onClose: () => void;
+  onEditMemory: (memory: MemoryItem) => void;
   onAttemptUnlock: (memory: MemoryItem) => void;
   onDeleteMemory: (memory: MemoryItem) => void;
 }
@@ -50,6 +52,7 @@ export function MemoryDrawer({
   unlockError,
   justUnlocked,
   onClose,
+  onEditMemory,
   onAttemptUnlock,
   onDeleteMemory,
 }: MemoryDrawerProps) {
@@ -140,10 +143,24 @@ export function MemoryDrawer({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
+                onClick={() => {
+                  setConfirmDeleteForId(null);
+                  onEditMemory(memory);
+                }}
+                title={memory.type === 'CAPSULE' ? 'Editar cápsula' : 'Editar memória'}
+                aria-label={memory.type === 'CAPSULE' ? 'Editar cápsula' : 'Editar memória'}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-700/90 bg-zinc-900/85 px-2.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-white"
+              >
+                <Pencil className="size-3.5 text-zinc-300" />
+                <span>Editar</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setConfirmDeleteForId(confirmingDelete ? null : memory.id)}
                 title={memory.type === 'CAPSULE' ? 'Excluir cápsula' : 'Excluir memória'}
                 aria-label={memory.type === 'CAPSULE' ? 'Excluir cápsula' : 'Excluir memória'}
-                className={`flex size-8 items-center justify-center rounded-xl border transition ${
+                className={`flex size-8 cursor-pointer items-center justify-center rounded-xl border transition ${
                   confirmingDelete
                     ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
                     : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:text-rose-300'
@@ -156,7 +173,7 @@ export function MemoryDrawer({
                 type="button"
                 onClick={onClose}
                 aria-label="Fechar painel"
-                className="flex size-8 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/70 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
+                className="flex size-8 cursor-pointer items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950/70 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
               >
                 <X className="size-4" />
               </button>
