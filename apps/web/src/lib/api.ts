@@ -181,7 +181,9 @@ export function uploadFileToPresignedUrl(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', uploadUrl);
-    xhr.setRequestHeader('Content-Type', file.type);
+    xhr.withCredentials = false;
+    // Envia exclusivamente Content-Type para evitar falhas de preflight CORS no Cloudflare R2 / S3
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && onProgress) {
