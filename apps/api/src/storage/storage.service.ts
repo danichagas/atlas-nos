@@ -158,11 +158,17 @@ export class StorageService implements OnModuleDestroy {
 
   async resolveStoredAvatarUrl(avatarUrl: string | null | undefined): Promise<string | null> {
     if (!avatarUrl) return null;
-    if (avatarUrl.startsWith('s3://')) {
-      const key = avatarUrl.slice('s3://'.length).replace(/^\/+/, '');
+    const trimmed = avatarUrl.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('s3://')) {
+      const key = trimmed.slice('s3://'.length).replace(/^\/+/, '');
       return key ? this.resolveThumbnailUrl(key) : null;
     }
-    return avatarUrl;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      const key = trimmed.replace(/^\/+/, '');
+      return key ? this.resolveThumbnailUrl(key) : null;
+    }
+    return trimmed;
   }
 
   buildThumbnailKey(coupleId: string, fileUuid = randomUUID()): string {
