@@ -1,15 +1,37 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsEmail, IsNotEmpty, IsOptional, IsString, IsUrl, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsOptional, IsString, IsUrl, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 export class RegisterDto {
-  @ApiProperty({ example: 'Daniel Silva', minLength: 2, maxLength: 100 })
-  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @ApiProperty({ example: 'Daniel Chagas', minLength: 2, maxLength: 60 })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value))
   @IsString()
   @IsNotEmpty()
-  @MinLength(2)
-  @MaxLength(100)
+  @MinLength(2, { message: 'O nome de usuário deve ter pelo menos 2 caracteres' })
+  @MaxLength(60, { message: 'O nome de usuário deve ter no máximo 60 caracteres' })
   name!: string;
+
+  @ApiPropertyOptional({
+    example: 'Dani',
+    nullable: true,
+    minLength: 2,
+    maxLength: 60,
+    description: 'Apelido carinhoso (como seu amor te chama)',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    if (value === null) return null;
+    if (typeof value === 'string') {
+      const trimmed = value.trim().replace(/\s+/g, ' ');
+      return trimmed.length === 0 ? null : trimmed;
+    }
+    return value;
+  })
+  @ValidateIf((_obj, value) => value !== null && value !== undefined)
+  @IsString()
+  @MinLength(2, { message: 'O apelido deve ter pelo menos 2 caracteres' })
+  @MaxLength(60, { message: 'O apelido deve ter no máximo 60 caracteres' })
+  nickname?: string | null;
 
   @ApiProperty({ example: 'daniel@example.com', maxLength: 254 })
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))

@@ -7,12 +7,14 @@ import sharp from 'sharp';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { StorageService } from '../storage/storage.service.js';
 import { AuthService } from './auth.service.js';
+import { RegisterDto } from './dto/register.dto.js';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
 
 describe('AuthService', () => {
   const baseUser = {
     id: '11111111-1111-4111-8111-111111111111',
     name: 'Daniel',
+    nickname: null as string | null,
     email: 'daniel@example.com',
     avatarUrl: null as string | null,
     coupleId: null,
@@ -135,24 +137,46 @@ describe('AuthService', () => {
     expect(deleteObjectQuietly).toHaveBeenCalledWith(fakeKey);
   });
 
-  it('atualiza o nome do usuário em updateProfile (sanitizando espaços e validando 2..80 caracteres)', async () => {
-    const validDto = plainToInstance(UpdateProfileDto, { name: '  Daniel   Chagas  ' });
+  it('valida e atualiza separadamente name e nickname (2..60 caracteres) no cadastro e em updateProfile', async () => {
+    const validRegister = plainToInstance(RegisterDto, {
+      name: '  Daniel Chagas ',
+      nickname: '  Dani  ',
+      email: 'daniel@example.com',
+      password: 'Password123!',
+    });
+    expect(await validate(validRegister)).toHaveLength(0);
+    expect(validRegister.name).toBe('Daniel Chagas');
+    expect(validRegister.nickname).toBe('Dani');
+
+    const validDto = plainToInstance(UpdateProfileDto, {
+      name: '  Daniel   Chagas  ',
+      nickname: '  Amor  ',
+    });
     expect(await validate(validDto)).toHaveLength(0);
     expect(validDto.name).toBe('Daniel Chagas');
+    expect(validDto.nickname).toBe('Amor');
 
     const shortDto = plainToInstance(UpdateProfileDto, { name: 'A' });
     expect(await validate(shortDto)).not.toHaveLength(0);
 
+    const tooLongNicknameDto = plainToInstance(UpdateProfileDto, { nickname: 'X'.repeat(61) });
+    expect(await validate(tooLongNicknameDto)).not.toHaveLength(0);
+
+    const clearNicknameDto = plainToInstance(UpdateProfileDto, { nickname: '   ' });
+    expect(await validate(clearNicknameDto)).toHaveLength(0);
+    expect(clearNicknameDto.nickname).toBeNull();
+
     const prisma = {
       user: {
-        findUnique: vi.fn().mockResolvedValue({ id: baseUser.id }),
-        update: vi.fn().mockResolvedValue({ ...baseUser, name: 'Daniel Chagas' }),
+        findUnique: vi.fn().mockResolvedValue({ ...baseUser }),
+        update: vi.fn().mockResolvedValue({ ...baseUser, name: 'Daniel Chagas', nickname: 'Amor' }),
       },
     } as unknown as PrismaService;
 
     const service = new AuthService(prisma, {} as JwtService, {} as StorageService);
     const updated = await service.updateProfile(baseUser.id, validDto);
     expect(updated.name).toBe('Daniel Chagas');
+    expect(updated.nickname).toBe('Amor');
     expect(updated).not.toHaveProperty('passwordHash');
   });
 

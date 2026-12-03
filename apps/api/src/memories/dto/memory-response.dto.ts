@@ -27,6 +27,20 @@ export class MemoryMediaItemResponseDto {
   zoom!: number;
 }
 
+export class MemoryAuthorResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ example: 'Daniel Chagas' })
+  name!: string;
+
+  @ApiProperty({ type: String, nullable: true, example: 'Dani' })
+  nickname!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: null })
+  avatarUrl!: string | null;
+}
+
 export class MemoryItemResponseDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
@@ -51,6 +65,9 @@ export class MemoryItemResponseDto {
 
   @ApiPropertyOptional({ format: 'uuid' })
   authorId?: string;
+
+  @ApiPropertyOptional({ type: () => MemoryAuthorResponseDto })
+  author?: MemoryAuthorResponseDto;
 
   @ApiPropertyOptional({ type: String, nullable: true })
   placeName?: string | null;

@@ -875,5 +875,84 @@ describe('MemoriesService', () => {
       });
       expect(JSON.stringify(result)).not.toContain('CARTA SECRETA CONFIDENCIAL');
     });
+
+    it('resolve author (name, nickname e avatarUrl assinado) em memórias abertas sem expor em cápsulas trancadas', async () => {
+      const lockedId = '22222222-2222-4222-8222-222222222222';
+      const openId = '33333333-3333-4333-8333-333333333333';
+      const partnerId = '88888888-8888-4888-8888-888888888888';
+
+      const resolveStoredAvatarUrl = vi.fn(async (raw: string | null) =>
+        raw ? `https://signed.local/${raw.replace('s3://', '')}` : null,
+      );
+
+      const prisma = {
+        $queryRaw: vi.fn().mockResolvedValue([
+          {
+            id: lockedId,
+            coupleId,
+            authorId: partnerId,
+            title: 'Trancada',
+            content: '',
+            type: MemoryType.CAPSULE,
+            lat: -23.55,
+            lng: -46.63,
+            placeName: null,
+            memoryDate: new Date('2026-06-12T00:00:00.000Z'),
+            unlockAt: new Date('2028-01-01T00:00:00.000Z'),
+            unlockRadiusMeters: 100,
+            isUnlocked: false,
+            unlockedAt: null,
+            createdAt: new Date('2026-06-12T00:00:00.000Z'),
+          },
+          {
+            id: openId,
+            coupleId,
+            authorId: partnerId,
+            title: 'Aberta da Parceira',
+            content: 'Nosso café',
+            type: MemoryType.MEMORY,
+            lat: -23.56,
+            lng: -46.64,
+            placeName: 'Cafeteria',
+            memoryDate: new Date('2026-06-10T00:00:00.000Z'),
+            unlockAt: null,
+            unlockRadiusMeters: null,
+            isUnlocked: true,
+            unlockedAt: null,
+            createdAt: new Date('2026-06-10T00:00:00.000Z'),
+          },
+        ]),
+        media: { findMany: vi.fn().mockResolvedValue([]) },
+        user: {
+          findMany: vi.fn().mockResolvedValue([
+            {
+              id: partnerId,
+              name: 'Marcelly Silva',
+              nickname: 'Vida',
+              avatarUrl: `s3://thumbnails/avatars/${partnerId}/avatar.webp`,
+            },
+          ]),
+        },
+      } as unknown as PrismaService;
+
+      const storage = {
+        ...makeStorageMock(),
+        resolveStoredAvatarUrl,
+      } as unknown as StorageService;
+
+      const service = new MemoriesService(prisma, storage, {} as QueueService);
+      const list = await service.findAllForCouple(user);
+
+      expect(list[0]).not.toHaveProperty('author');
+      expect(list[1]).toMatchObject({
+        id: openId,
+        author: {
+          id: partnerId,
+          name: 'Marcelly Silva',
+          nickname: 'Vida',
+          avatarUrl: `https://signed.local/thumbnails/avatars/${partnerId}/avatar.webp`,
+        },
+      });
+    });
   });
 });

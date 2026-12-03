@@ -7,6 +7,9 @@ export class CoupleMemberDto {
   @ApiProperty({ example: 'Daniel Silva' })
   name!: string;
 
+  @ApiProperty({ type: String, nullable: true, example: 'Dani' })
+  nickname!: string | null;
+
   @ApiProperty({ example: 'daniel@example.com' })
   email!: string;
 

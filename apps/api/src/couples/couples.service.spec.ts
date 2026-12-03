@@ -245,4 +245,63 @@ describe('CouplesService', () => {
     });
     expect(clearedDate.anniversaryDate).toBeNull();
   });
+
+  it('resolve Presigned GET URL de avatar e retorna nickname de AMBOS os membros do casal em getMyCouple', async () => {
+    const partnerId = '22222222-2222-4222-8222-222222222222';
+    const resolveStoredAvatarUrl = vi.fn(async (storedUrl: string | null) =>
+      storedUrl ? `https://signed-r2.local/${storedUrl.replace('s3://', '')}?sig=ok` : null,
+    );
+
+    const prisma = {
+      couple: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: coupleId,
+          name: 'Daniel e Marcelly',
+          anniversaryDate: null,
+          inviteCode: 'A7K9P2',
+          createdAt: new Date('2026-01-02T00:00:00.000Z'),
+          users: [
+            {
+              id: userA.id,
+              name: 'Daniel Chagas',
+              nickname: 'Dani',
+              email: userA.email,
+              avatarUrl: `s3://thumbnails/avatars/${userA.id}/a.webp`,
+              createdAt: userA.createdAt,
+            },
+            {
+              id: partnerId,
+              name: 'Marcelly Silva',
+              nickname: 'Amor',
+              email: 'marcelly@example.com',
+              avatarUrl: `s3://thumbnails/avatars/${partnerId}/b.webp`,
+              createdAt: userA.createdAt,
+            },
+          ],
+        }),
+      },
+      memory: {
+        count: vi.fn().mockResolvedValue(0),
+      },
+    } as unknown as PrismaService;
+
+    const storage = { resolveStoredAvatarUrl } as unknown as StorageService;
+    const service = new CouplesService(prisma, storage);
+
+    const result = await service.getMyCouple({ ...userA, coupleId });
+
+    expect(resolveStoredAvatarUrl).toHaveBeenCalledTimes(2);
+    expect(result.members[0]).toMatchObject({
+      id: userA.id,
+      name: 'Daniel Chagas',
+      nickname: 'Dani',
+      avatarUrl: `https://signed-r2.local/thumbnails/avatars/${userA.id}/a.webp?sig=ok`,
+    });
+    expect(result.members[1]).toMatchObject({
+      id: partnerId,
+      name: 'Marcelly Silva',
+      nickname: 'Amor',
+      avatarUrl: `https://signed-r2.local/thumbnails/avatars/${partnerId}/b.webp?sig=ok`,
+    });
+  });
 });

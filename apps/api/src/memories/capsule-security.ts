@@ -1,5 +1,9 @@
 import { type MediaStatus, MemoryType } from '../generated/prisma/enums.js';
-import type { MemoryItemResponseDto, MemoryMediaItemResponseDto } from './dto/memory-response.dto.js';
+import type {
+  MemoryAuthorResponseDto,
+  MemoryItemResponseDto,
+  MemoryMediaItemResponseDto,
+} from './dto/memory-response.dto.js';
 
 export interface RawMediaRecord {
   id: string;
@@ -18,6 +22,7 @@ export interface RawMemoryRecord {
   id: string;
   coupleId: string;
   authorId: string;
+  author?: MemoryAuthorResponseDto;
   title: string;
   content: string;
   type: MemoryType;
@@ -81,6 +86,7 @@ export async function serializeMemoryForClient(
     id: record.id,
     coupleId: record.coupleId,
     authorId: record.authorId,
+    ...(record.author !== undefined ? { author: record.author } : {}),
     type: record.type,
     title: record.title,
     content: record.content,

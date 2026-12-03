@@ -18,6 +18,7 @@ const MAX_INVITE_GENERATION_ATTEMPTS = 10;
 const MEMBER_PUBLIC_SELECT = {
   id: true,
   name: true,
+  nickname: true,
   email: true,
   avatarUrl: true,
   createdAt: true,
@@ -100,7 +101,7 @@ export class CouplesService {
         anniversaryDate: created.anniversaryDate,
         inviteCode: created.inviteCode,
         createdAt: created.createdAt,
-        members: created.users,
+        members: await this.resolveCoupleMembers(created.users),
       };
     });
   }
@@ -159,7 +160,7 @@ export class CouplesService {
         anniversaryDate: updated.anniversaryDate,
         inviteCode: updated.inviteCode,
         createdAt: updated.createdAt,
-        members: updated.users,
+        members: await this.resolveCoupleMembers(updated.users),
       };
     });
   }
@@ -197,13 +198,15 @@ export class CouplesService {
 
     assertCoupleOwnership(user.coupleId, couple.id);
 
+    const members = await this.resolveCoupleMembers(couple.users);
+
     return {
       id: couple.id,
       name: couple.name,
       anniversaryDate: couple.anniversaryDate,
       inviteCode: couple.inviteCode,
       createdAt: couple.createdAt,
-      members: couple.users,
+      members,
       stats: {
         totalMemories,
         lockedCapsules,
@@ -279,5 +282,30 @@ export class CouplesService {
     }
 
     return { deleted: true };
+  }
+
+  private async resolveCoupleMembers(
+    users: Array<{
+      id: string;
+      name: string;
+      nickname?: string | null;
+      email: string;
+      avatarUrl: string | null;
+      createdAt: Date;
+    }>,
+  ) {
+    return Promise.all(
+      users.map(async (member) => ({
+        id: member.id,
+        name: member.name,
+        nickname: member.nickname ?? null,
+        email: member.email,
+        avatarUrl:
+          member.avatarUrl && typeof this.storageService?.resolveStoredAvatarUrl === 'function'
+            ? await this.storageService.resolveStoredAvatarUrl(member.avatarUrl)
+            : member.avatarUrl,
+        createdAt: member.createdAt,
+      })),
+    );
   }
 }

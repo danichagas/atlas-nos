@@ -16,7 +16,11 @@ import {
 } from './capsule-security.js';
 import type { AttemptUnlockDto } from './dto/attempt-unlock.dto.js';
 import type { CreateMemoryDto } from './dto/create-memory.dto.js';
-import type { MemoryItemResponseDto, MemoryMediaItemResponseDto } from './dto/memory-response.dto.js';
+import type {
+  MemoryAuthorResponseDto,
+  MemoryItemResponseDto,
+  MemoryMediaItemResponseDto,
+} from './dto/memory-response.dto.js';
 import type { UpdateMemoryDto } from './dto/update-memory.dto.js';
 
 interface MemorySqlRow {
@@ -176,7 +180,12 @@ export class MemoriesService {
       }
     }
 
-    return serializeMemoryForClient({ ...createdMemory, media: createdMedia }, (media) => this.resolveMediaUrls(media));
+    const authorMap = isUnlocked ? await this.resolveAuthorsById([createdMemory.authorId]) : new Map();
+
+    return serializeMemoryForClient(
+      { ...createdMemory, author: authorMap.get(createdMemory.authorId), media: createdMedia },
+      (media) => this.resolveMediaUrls(media),
+    );
   }
 
   async findAllForCouple(user: AuthenticatedUser): Promise<Array<MemoryItemResponseDto | LockedCapsuleResponse>> {
@@ -208,27 +217,32 @@ export class MemoriesService {
       ORDER BY m."memoryDate" DESC, m."createdAt" DESC
     `;
 
-    const unlockedMemoryIds = rows
-      .filter((row) => row.type !== MemoryType.CAPSULE || row.isUnlocked)
-      .map((row) => row.id);
+    const unlockedRows = rows.filter((row) => row.type !== MemoryType.CAPSULE || row.isUnlocked);
+    const unlockedMemoryIds = unlockedRows.map((row) => row.id);
+    const unlockedAuthorIds = [...new Set(unlockedRows.map((row) => row.authorId))];
 
     const mediaByMemoryId = new Map<string, RawMediaRecord[]>();
-    if (unlockedMemoryIds.length > 0) {
-      const mediaRecords = await this.prisma.media.findMany({
-        where: { memoryId: { in: unlockedMemoryIds } },
-        orderBy: { createdAt: 'asc' },
-      });
-      for (const item of mediaRecords) {
-        const list = mediaByMemoryId.get(item.memoryId) ?? [];
-        list.push(item);
-        mediaByMemoryId.set(item.memoryId, list);
-      }
+    const [mediaRecords, authorMap] = await Promise.all([
+      unlockedMemoryIds.length > 0
+        ? this.prisma.media.findMany({
+            where: { memoryId: { in: unlockedMemoryIds } },
+            orderBy: { createdAt: 'asc' },
+          })
+        : Promise.resolve([] as RawMediaRecord[]),
+      this.resolveAuthorsById(unlockedAuthorIds),
+    ]);
+
+    for (const item of mediaRecords) {
+      const list = mediaByMemoryId.get(item.memoryId) ?? [];
+      list.push(item);
+      mediaByMemoryId.set(item.memoryId, list);
     }
 
     return Promise.all(
       rows.map((row) => {
         const fullRecord: RawMemoryRecord = {
           ...row,
+          author: authorMap.get(row.authorId),
           media: mediaByMemoryId.get(row.id) ?? [],
         };
         return serializeMemoryForClient(fullRecord, (media) => this.resolveMediaUrls(media));
@@ -285,11 +299,17 @@ export class MemoriesService {
     assertCoupleOwnership(coupleId, target.coupleId);
 
     if (target.type !== MemoryType.CAPSULE || target.isUnlocked) {
-      const existingMedia = await this.prisma.media.findMany({
-        where: { memoryId: target.id },
-        orderBy: { createdAt: 'asc' },
-      });
-      return serializeMemoryForClient({ ...target, media: existingMedia }, (media) => this.resolveMediaUrls(media));
+      const [existingMedia, authorMap] = await Promise.all([
+        this.prisma.media.findMany({
+          where: { memoryId: target.id },
+          orderBy: { createdAt: 'asc' },
+        }),
+        this.resolveAuthorsById([target.authorId]),
+      ]);
+      return serializeMemoryForClient(
+        { ...target, author: authorMap.get(target.authorId), media: existingMedia },
+        (media) => this.resolveMediaUrls(media),
+      );
     }
 
     const evaluation = evaluateCapsuleUnlock({
@@ -332,9 +352,12 @@ export class MemoriesService {
       }
     }
 
+    const authorMap = await this.resolveAuthorsById([target.authorId]);
+
     return serializeMemoryForClient(
       {
         ...target,
+        author: authorMap.get(target.authorId),
         isUnlocked: true,
         unlockedAt: now,
         media: unlockedMedia,
@@ -591,7 +614,12 @@ export class MemoriesService {
       });
     }
 
-    return serializeMemoryForClient({ ...updatedMemory, media: finalMedia }, (media) => this.resolveMediaUrls(media));
+    const authorMap = await this.resolveAuthorsById([updatedMemory.authorId]);
+
+    return serializeMemoryForClient(
+      { ...updatedMemory, author: authorMap.get(updatedMemory.authorId), media: finalMedia },
+      (media) => this.resolveMediaUrls(media),
+    );
   }
 
   async remove(user: AuthenticatedUser, memoryId: string): Promise<void> {
@@ -641,6 +669,41 @@ export class MemoriesService {
       return;
     }
     await Promise.all(keys.map((key) => this.storageService.deleteObjectQuietly(key)));
+  }
+
+  private async resolveAuthorsById(authorIds: string[]): Promise<Map<string, MemoryAuthorResponseDto>> {
+    const result = new Map<string, MemoryAuthorResponseDto>();
+    const uniqueIds = [...new Set(authorIds.filter(Boolean))];
+    if (uniqueIds.length === 0 || typeof this.prisma.user?.findMany !== 'function') {
+      return result;
+    }
+
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: uniqueIds } },
+      select: {
+        id: true,
+        name: true,
+        nickname: true,
+        avatarUrl: true,
+      },
+    });
+
+    await Promise.all(
+      users.map(async (author) => {
+        const resolvedAvatarUrl =
+          author.avatarUrl && typeof this.storageService.resolveStoredAvatarUrl === 'function'
+            ? await this.storageService.resolveStoredAvatarUrl(author.avatarUrl)
+            : author.avatarUrl;
+        result.set(author.id, {
+          id: author.id,
+          name: author.name,
+          nickname: author.nickname ?? null,
+          avatarUrl: resolvedAvatarUrl,
+        });
+      }),
+    );
+
+    return result;
   }
 
   private async resolveMediaUrls(mediaList: RawMediaRecord[]): Promise<MemoryMediaItemResponseDto[]> {

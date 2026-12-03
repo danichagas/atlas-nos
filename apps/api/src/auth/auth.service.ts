@@ -26,6 +26,7 @@ const AVATAR_SIZE_PX = 256;
 const USER_PUBLIC_SELECT = {
   id: true,
   name: true,
+  nickname: true,
   email: true,
   avatarUrl: true,
   coupleId: true,
@@ -56,6 +57,7 @@ export class AuthService {
       user = await this.prisma.user.create({
         data: {
           name: dto.name,
+          nickname: dto.nickname ?? null,
           email: dto.email,
           passwordHash,
           avatarUrl: dto.avatarUrl ?? null,
@@ -88,6 +90,7 @@ export class AuthService {
     const user: AuthenticatedUser = {
       id: record.id,
       name: record.name,
+      nickname: record.nickname ?? null,
       email: record.email,
       avatarUrl: record.avatarUrl,
       coupleId: record.coupleId,
@@ -100,15 +103,27 @@ export class AuthService {
   async updateProfile(userId: string, dto: UpdateProfileDto): Promise<UserProfileDto> {
     const existing = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true },
+      select: USER_PUBLIC_SELECT,
     });
     if (!existing) {
       throw new NotFoundException('Usuário não encontrado');
     }
 
+    const dataToUpdate: { name?: string; nickname?: string | null } = {};
+    if (dto.name !== undefined) {
+      dataToUpdate.name = dto.name;
+    }
+    if (dto.nickname !== undefined) {
+      dataToUpdate.nickname = dto.nickname;
+    }
+
+    if (Object.keys(dataToUpdate).length === 0) {
+      return this.resolveUserProfile(existing);
+    }
+
     const updated = await this.prisma.user.update({
       where: { id: userId },
-      data: { name: dto.name },
+      data: dataToUpdate,
       select: USER_PUBLIC_SELECT,
     });
 
@@ -252,24 +267,24 @@ export class AuthService {
         : []),
     ]);
 
-    if (updated.avatarUrl?.startsWith('s3://')) {
-      return {
-        ...updated,
-        avatarUrl: await this.storageService.resolveStoredAvatarUrl(updated.avatarUrl),
-      };
-    }
-
-    return updated;
+    return this.resolveUserProfile(updated);
   }
 
   async resolveUserProfile(user: AuthenticatedUser): Promise<UserProfileDto> {
-    if (user.avatarUrl?.startsWith('s3://')) {
-      return {
-        ...user,
-        avatarUrl: await this.storageService.resolveStoredAvatarUrl(user.avatarUrl),
-      };
-    }
-    return user;
+    const resolvedAvatarUrl =
+      user.avatarUrl && typeof this.storageService.resolveStoredAvatarUrl === 'function'
+        ? await this.storageService.resolveStoredAvatarUrl(user.avatarUrl)
+        : user.avatarUrl;
+
+    return {
+      id: user.id,
+      name: user.name,
+      nickname: user.nickname ?? null,
+      email: user.email,
+      avatarUrl: resolvedAvatarUrl,
+      coupleId: user.coupleId,
+      createdAt: user.createdAt,
+    };
   }
 
   async removeAvatar(userId: string): Promise<UserProfileDto> {
@@ -292,7 +307,7 @@ export class AuthService {
       await this.storageService.deleteObjectQuietly(previousManagedKey);
     }
 
-    return updated;
+    return this.resolveUserProfile(updated);
   }
 
   private async buildAuthResponse(user: AuthenticatedUser): Promise<AuthResponseDto> {

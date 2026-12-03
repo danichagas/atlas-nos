@@ -43,6 +43,7 @@ export class JwtAuthGuard implements CanActivate {
       select: {
         id: true,
         name: true,
+        nickname: true,
         email: true,
         avatarUrl: true,
         coupleId: true,

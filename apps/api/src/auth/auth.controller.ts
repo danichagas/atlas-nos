@@ -60,7 +60,7 @@ export class AuthController {
 
   @ApiBearerAuth()
   @Patch('me')
-  @ApiOperation({ summary: 'Atualiza o nome do usuário autenticado' })
+  @ApiOperation({ summary: 'Atualiza o nome de usuário e/ou apelido do usuário autenticado' })
   @ApiOkResponse({ type: UserProfileDto })
   @ApiUnauthorizedResponse({ description: 'Token ausente ou inválido' })
   updateProfile(@CurrentUser('id') userId: string, @Body() dto: UpdateProfileDto): Promise<UserProfileDto> {
