@@ -13,6 +13,7 @@ export function AuthPage() {
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [name, setName] = useState('');
+  const [nickname, setNickname] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -46,9 +47,23 @@ export function AuthPage() {
     setSubmitting(true);
 
     try {
+      const trimmedNickname = nickname.trim();
+      if (mode === 'register' && trimmedNickname.length > 0 && trimmedNickname.length < 2) {
+        setError('O apelido deve ter entre 2 e 60 caracteres.');
+        setSubmitting(false);
+        return;
+      }
+
       const endpoint = mode === 'login' ? '/auth/login' : '/auth/register';
       const payload =
-        mode === 'login' ? { email: email.trim(), password } : { name: name.trim(), email: email.trim(), password };
+        mode === 'login'
+          ? { email: email.trim(), password }
+          : {
+              name: name.trim(),
+              ...(trimmedNickname ? { nickname: trimmedNickname } : {}),
+              email: email.trim(),
+              password,
+            };
 
       const response = await apiRequest<AuthResponse>(endpoint, {
         method: 'POST',
@@ -162,7 +177,7 @@ export function AuthPage() {
           <div className="atlas-glass rounded-2xl p-6 sm:p-8">
             <div className="mb-6">
               <h2 className="font-serif text-2xl font-medium text-zinc-100">
-                {mode === 'login' ? 'Bem-vindos de volta' : 'Começar um arquivo a dois'}
+                {mode === 'login' ? 'Bem-vindos de volta' : 'Começar um atlas a dois'}
               </h2>
               <p className="mt-1 text-xs text-zinc-400">
                 {mode === 'login'
@@ -206,23 +221,42 @@ export function AuthPage() {
 
             <form onSubmit={handleSubmit} className="space-y-4">
               {mode === 'register' && (
-                <div>
-                  <label htmlFor="auth-name" className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Como seu amor te chama
-                  </label>
-                  <input
-                    id="auth-name"
-                    type="text"
-                    required
-                    minLength={2}
-                    maxLength={100}
-                    autoComplete="name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Ex.: Daniel"
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 transition focus:border-rose-400/70 focus:outline-none"
-                  />
-                </div>
+                <>
+                  <div>
+                    <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-zinc-300">
+                      Nome de usuário
+                    </label>
+                    <input
+                      id="auth-username"
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={60}
+                      autoComplete="name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Ex: João"
+                      className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 transition focus:border-rose-400/70 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="auth-nickname" className="mb-1.5 block text-xs font-medium text-zinc-300">
+                      Como seu amor te chama <span className="font-normal text-zinc-500">(opcional)</span>
+                    </label>
+                    <input
+                      id="auth-nickname"
+                      type="text"
+                      minLength={2}
+                      maxLength={60}
+                      autoComplete="nickname"
+                      value={nickname}
+                      onChange={(e) => setNickname(e.target.value)}
+                      placeholder="Ex: Amor, Vida..."
+                      className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 transition focus:border-rose-400/70 focus:outline-none"
+                    />
+                  </div>
+                </>
               )}
 
               <div>

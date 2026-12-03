@@ -29,6 +29,10 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
   const [savingUserName, setSavingUserName] = useState(false);
   const [savedUserBadge, setSavedUserBadge] = useState(false);
 
+  const [draftNickname, setDraftNickname] = useState<string | null>(null);
+  const [savingNickname, setSavingNickname] = useState(false);
+  const [savedNicknameBadge, setSavedNicknameBadge] = useState(false);
+
   const [draftCoupleName, setDraftCoupleName] = useState<string | null>(null);
   const [savingCoupleName, setSavingCoupleName] = useState(false);
   const [savedCoupleBadge, setSavedCoupleBadge] = useState(false);
@@ -57,20 +61,35 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
 
   if (!isOpen || !user) return null;
 
+  const currentNickname = user.nickname ?? '';
   const userNameValue = draftUserName ?? user.name;
+  const nicknameValue = draftNickname ?? currentNickname;
   const coupleNameValue = draftCoupleName ?? couple?.name ?? '';
   const currentAnniversaryInput = isoToDateInputValue(couple?.anniversaryDate);
   const anniversaryValue = draftAnniversaryDate ?? currentAnniversaryInput;
   const trimmedUserName = userNameValue.trim().replace(/\s+/g, ' ');
+  const trimmedNickname = nicknameValue.trim().replace(/\s+/g, ' ');
   const trimmedCoupleName = coupleNameValue.trim().replace(/\s+/g, ' ');
 
-  const canSaveUserName = trimmedUserName.length >= 2 && trimmedUserName.length <= 80 && trimmedUserName !== user.name;
+  const canSaveUserName = trimmedUserName.length >= 2 && trimmedUserName.length <= 60 && trimmedUserName !== user.name;
+  const isNicknameValid = trimmedNickname.length === 0 || (trimmedNickname.length >= 2 && trimmedNickname.length <= 60);
+  const canSaveNickname = isNicknameValid && trimmedNickname !== currentNickname;
   const canSaveCoupleName =
     Boolean(couple) &&
     trimmedCoupleName.length >= 2 &&
     trimmedCoupleName.length <= 80 &&
     trimmedCoupleName !== couple?.name;
   const canSaveAnniversary = Boolean(couple) && anniversaryValue !== currentAnniversaryInput;
+
+  async function syncUserAndCoupleQueries() {
+    await refreshUser();
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['auth', 'me'] }),
+      queryClient.invalidateQueries({ queryKey: ['couples', 'me'] }),
+      queryClient.invalidateQueries({ queryKey: ['memories'] }),
+    ]);
+    onProfileUpdated?.();
+  }
 
   async function handleSaveUserName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -83,16 +102,40 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
         method: 'PATCH',
         body: { name: trimmedUserName },
       });
-      await refreshUser();
+      await syncUserAndCoupleQueries();
       setDraftUserName(null);
-      onProfileUpdated?.();
       setSavedUserBadge(true);
       window.setTimeout(() => setSavedUserBadge(false), 2000);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Não foi possível atualizar seu nome.');
+      setError(err instanceof ApiError ? err.message : 'Não foi possível atualizar seu nome de usuário.');
     } finally {
       setSavingUserName(false);
     }
+  }
+
+  async function saveUserNickname(nextNickname: string | null) {
+    setError(null);
+    setSavingNickname(true);
+    try {
+      await apiRequest<UserProfile>('/auth/me', {
+        method: 'PATCH',
+        body: { nickname: nextNickname },
+      });
+      await syncUserAndCoupleQueries();
+      setDraftNickname(null);
+      setSavedNicknameBadge(true);
+      window.setTimeout(() => setSavedNicknameBadge(false), 2000);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Não foi possível atualizar seu apelido.');
+    } finally {
+      setSavingNickname(false);
+    }
+  }
+
+  async function handleSaveNickname(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canSaveNickname) return;
+    await saveUserNickname(trimmedNickname.length > 0 ? trimmedNickname : null);
   }
 
   async function handleSaveCoupleName(event: FormEvent<HTMLFormElement>) {
@@ -183,8 +226,7 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
         body: { fileKey: presigned.fileKey },
       });
 
-      await refreshUser();
-      onProfileUpdated?.();
+      await syncUserAndCoupleQueries();
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -204,8 +246,7 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
     setRemovingAvatar(true);
     try {
       await apiRequest<UserProfile>('/auth/me/avatar', { method: 'DELETE' });
-      await refreshUser();
-      onProfileUpdated?.();
+      await syncUserAndCoupleQueries();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Não foi possível remover a foto.');
     } finally {
@@ -290,13 +331,25 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-          {/* 1. Seu Perfil (Foto + Nome Individual) */}
+          {/* 1. Seu Perfil (Foto + Nome de Usuário + Apelido) */}
           <section className="space-y-3.5 rounded-2xl border border-zinc-800/90 bg-zinc-950/75 p-4">
             <div className="flex items-center gap-4">
-              <UserAvatar name={user.name} avatarUrl={user.avatarUrl} size="xl" />
+              <UserAvatar
+                name={user.nickname?.trim() || user.name}
+                title={
+                  user.nickname?.trim() && user.nickname.trim() !== user.name
+                    ? `${user.nickname.trim()} (${user.name})`
+                    : user.name
+                }
+                avatarUrl={user.avatarUrl}
+                size="xl"
+              />
 
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-zinc-100">{user.name}</p>
+                <p className="truncate font-medium text-zinc-100">{user.nickname?.trim() || user.name}</p>
+                {user.nickname?.trim() && user.nickname.trim() !== user.name && (
+                  <p className="truncate text-xs text-zinc-300">{user.name}</p>
+                )}
                 <p className="truncate text-xs text-zinc-400">{user.email}</p>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -349,7 +402,7 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
             <form onSubmit={(e) => void handleSaveUserName(e)} className="border-t border-zinc-800/80 pt-3.5">
               <div className="mb-1.5 flex items-center justify-between">
                 <label htmlFor="settings-user-name" className="text-xs font-medium text-zinc-300">
-                  Seu nome
+                  Nome de usuário
                 </label>
                 {savedUserBadge && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
@@ -363,7 +416,8 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
                   id="settings-user-name"
                   type="text"
                   minLength={2}
-                  maxLength={80}
+                  maxLength={60}
+                  placeholder="Ex: Daniel Chagas"
                   value={userNameValue}
                   onChange={(e) => setDraftUserName(e.target.value)}
                   className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
@@ -374,6 +428,51 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
                   className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {savingUserName && <Loader2 className="size-3.5 animate-spin" />}
+                  Salvar
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={(e) => void handleSaveNickname(e)} className="border-t border-zinc-800/80 pt-3.5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <label htmlFor="settings-user-nickname" className="text-xs font-medium text-zinc-300">
+                  Como seu amor te chama (apelido)
+                </label>
+                <div className="flex items-center gap-2">
+                  {currentNickname && !savingNickname && (
+                    <button
+                      type="button"
+                      disabled={executingDanger}
+                      onClick={() => void saveUserNickname(null)}
+                      className="cursor-pointer text-[11px] text-zinc-500 transition hover:text-rose-300"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                  {savedNicknameBadge && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+                      <Check className="size-3" />
+                      Salvo
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-user-nickname"
+                  type="text"
+                  maxLength={60}
+                  placeholder="Ex: Amor, Vida, Dani..."
+                  value={nicknameValue}
+                  onChange={(e) => setDraftNickname(e.target.value)}
+                  className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!canSaveNickname || savingNickname || executingDanger}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {savingNickname && <Loader2 className="size-3.5 animate-spin" />}
                   Salvar
                 </button>
               </div>
@@ -495,18 +594,36 @@ export function ProfileModal({ isOpen, couple, onClose, onProfileUpdated }: Prof
                   const isSelf = member.id === user.id;
                   const liveAvatar = isSelf ? user.avatarUrl : member.avatarUrl;
                   const liveName = isSelf ? user.name : member.name;
+                  const liveNickname = (isSelf ? user.nickname : member.nickname)?.trim() || null;
+                  const primaryDisplay = liveNickname || liveName;
+                  const hasDistinctNickname = Boolean(liveNickname && liveNickname !== liveName);
                   return (
                     <div
                       key={member.id}
                       className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/45 px-3 py-2"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <UserAvatar name={liveName} avatarUrl={liveAvatar} size="sm" />
+                        <UserAvatar
+                          name={primaryDisplay}
+                          title={hasDistinctNickname ? `${primaryDisplay} (${liveName})` : liveName}
+                          avatarUrl={liveAvatar}
+                          size="sm"
+                        />
                         <div className="min-w-0">
                           <p className="truncate text-xs font-medium text-zinc-100">
-                            {liveName} {isSelf && <span className="text-zinc-500">(você)</span>}
+                            {primaryDisplay} {isSelf && <span className="text-zinc-500">(você)</span>}
                           </p>
-                          <p className="truncate text-[11px] text-zinc-500">{member.email}</p>
+                          <p className="truncate text-[11px] text-zinc-500">
+                            {hasDistinctNickname ? (
+                              <>
+                                <span className="text-zinc-400">{liveName}</span>
+                                {' · '}
+                                {member.email}
+                              </>
+                            ) : (
+                              member.email
+                            )}
+                          </p>
                         </div>
                       </div>
                     </div>

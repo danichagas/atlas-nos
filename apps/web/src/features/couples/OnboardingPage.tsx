@@ -179,9 +179,23 @@ export function OnboardingPage() {
             onClick={() => setProfileModalOpen(true)}
             className="inline-flex items-center gap-2.5 rounded-xl px-2 py-1 text-left transition hover:bg-zinc-900/80"
           >
-            <UserAvatar name={user.name} avatarUrl={user.avatarUrl} size="sm" />
+            <UserAvatar
+              name={user.nickname?.trim() || user.name}
+              title={
+                user.nickname?.trim() && user.nickname.trim() !== user.name
+                  ? `${user.nickname.trim()} (${user.name})`
+                  : user.name
+              }
+              avatarUrl={user.avatarUrl}
+              size="sm"
+            />
             <div>
-              <div className="font-medium text-zinc-200">{user.name}</div>
+              <div className="font-medium text-zinc-200">
+                {user.nickname?.trim() || user.name}
+                {user.nickname?.trim() && user.nickname.trim() !== user.name && (
+                  <span className="font-normal text-zinc-500"> ({user.name})</span>
+                )}
+              </div>
               <div className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
                 <Camera className="size-3" />
                 Foto de perfil

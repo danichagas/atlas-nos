@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   Calendar,
   CheckCircle2,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { FramedPhoto } from '../../components/FramedPhoto.tsx';
+import { UserAvatar } from '../../components/UserAvatar.tsx';
+import { apiRequest } from '../../lib/api.ts';
 import {
   calculateDistanceMeters,
   formatDateTimeShort,
@@ -24,7 +27,8 @@ import {
   formatLongDate,
   getCountdownParts,
 } from '../../lib/geo.ts';
-import type { MemoryItem } from '../../types/api.ts';
+import type { CoupleMeResponse, MemoryItem } from '../../types/api.ts';
+import { useAuth } from '../auth/auth-context.ts';
 
 export interface ActivePosition {
   lat: number;
@@ -56,6 +60,7 @@ export function MemoryDrawer({
   onAttemptUnlock,
   onDeleteMemory,
 }: MemoryDrawerProps) {
+  const { user } = useAuth();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [loadedImageId, setLoadedImageId] = useState<string | null>(null);
   const [photoSelection, setPhotoSelection] = useState<{ memoryId: string; index: number } | null>(null);
@@ -65,6 +70,25 @@ export function MemoryDrawer({
   const isLockedCapsule = memory?.type === 'CAPSULE' && !memory.isUnlocked;
   const activePhotoIndex = memory && photoSelection?.memoryId === memory.id ? photoSelection.index : 0;
   const confirmingDelete = memory !== null && confirmDeleteForId === memory.id;
+
+  const { data: couple } = useQuery<CoupleMeResponse>({
+    queryKey: ['couples', 'me'],
+    queryFn: () => apiRequest<CoupleMeResponse>('/couples/me'),
+    enabled: isOpen && Boolean(user?.coupleId),
+    staleTime: 60_000,
+  });
+
+  const matchedMember =
+    memory?.authorId && couple?.members ? couple.members.find((member) => member.id === memory.authorId) : undefined;
+  const rawAuthor = matchedMember ?? memory?.author ?? null;
+  const isSelfAuthor = Boolean(rawAuthor && user && rawAuthor.id === user.id);
+  const authorDisplay = rawAuthor
+    ? {
+        name: isSelfAuthor && user ? user.name : rawAuthor.name,
+        nickname: (isSelfAuthor && user ? user.nickname : rawAuthor.nickname)?.trim() || null,
+        avatarUrl: isSelfAuthor && user ? user.avatarUrl : rawAuthor.avatarUrl,
+      }
+    : null;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -414,20 +438,42 @@ export function MemoryDrawer({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-zinc-800/80 pb-4 text-xs text-zinc-400">
-                  {memory.memoryDate && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Calendar className="size-3.5 text-rose-400/90" />
-                      {formatLongDate(memory.memoryDate)}
-                    </span>
-                  )}
-                  {memory.placeName && (
-                    <span className="inline-flex items-center gap-1.5 text-zinc-300">
-                      <MapPin className="size-3.5 text-rose-400/90" />
-                      {memory.placeName}
-                    </span>
-                  )}
-                </div>
+                {(authorDisplay || memory.memoryDate || memory.placeName) && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-zinc-800/80 pb-4 text-xs text-zinc-400">
+                    {authorDisplay && (
+                      <span className="inline-flex min-w-0 items-center gap-2 text-zinc-200">
+                        <UserAvatar
+                          name={authorDisplay.nickname || authorDisplay.name}
+                          title={
+                            authorDisplay.nickname && authorDisplay.nickname !== authorDisplay.name
+                              ? `${authorDisplay.nickname} (${authorDisplay.name})`
+                              : authorDisplay.name
+                          }
+                          avatarUrl={authorDisplay.avatarUrl}
+                          size="xs"
+                        />
+                        <span className="truncate font-medium text-zinc-200">
+                          {authorDisplay.nickname || authorDisplay.name}
+                        </span>
+                        {authorDisplay.nickname && authorDisplay.nickname !== authorDisplay.name && (
+                          <span className="truncate text-zinc-500">({authorDisplay.name})</span>
+                        )}
+                      </span>
+                    )}
+                    {memory.memoryDate && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Calendar className="size-3.5 text-rose-400/90" />
+                        {formatLongDate(memory.memoryDate)}
+                      </span>
+                    )}
+                    {memory.placeName && (
+                      <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                        <MapPin className="size-3.5 text-rose-400/90" />
+                        {memory.placeName}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <article className="font-serif text-[18px] leading-[1.82] whitespace-pre-line text-zinc-200">
                   {memory.content}

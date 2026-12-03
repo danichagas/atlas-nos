@@ -5,6 +5,7 @@ export type AllowedMediaMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
 export interface UserProfile {
   id: string;
   name: string;
+  nickname: string | null;
   email: string;
   avatarUrl: string | null;
   coupleId: string | null;
@@ -19,6 +20,7 @@ export interface AuthResponse {
 export interface CoupleMember {
   id: string;
   name: string;
+  nickname: string | null;
   email: string;
   avatarUrl: string | null;
   createdAt: string;
@@ -54,6 +56,13 @@ export interface MemoryMediaItem {
   zoom?: number;
 }
 
+export interface MemoryAuthor {
+  id: string;
+  name: string;
+  nickname: string | null;
+  avatarUrl: string | null;
+}
+
 export interface MemoryItem {
   id: string;
   type: MemoryType;
@@ -63,6 +72,7 @@ export interface MemoryItem {
   lng: number;
   coupleId?: string;
   authorId?: string;
+  author?: MemoryAuthor;
   placeName?: string | null;
   memoryDate?: string;
   unlockAt: string | null;
