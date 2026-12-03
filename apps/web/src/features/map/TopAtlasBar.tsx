@@ -13,7 +13,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { UserAvatar } from '../../components/UserAvatar.tsx';
 import { BASEMAP_OPTIONS, type BasemapStyle } from '../../lib/basemap-style.ts';
 import { formatLongDate } from '../../lib/geo.ts';
@@ -76,20 +76,12 @@ export function TopAtlasBar({
   const [isSearchingCity, setIsSearchingCity] = useState(false);
   const [citySearchCompleted, setCitySearchCompleted] = useState(false);
 
+  const citySearchContainerRef = useRef<HTMLDivElement | null>(null);
   const cityInputRef = useRef<HTMLInputElement | null>(null);
   const searchTimerRef = useRef<number | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (searchTimerRef.current !== null) {
-        window.clearTimeout(searchTimerRef.current);
-      }
-      searchAbortRef.current?.abort();
-    };
-  }, []);
-
-  function cancelPendingCitySearch() {
+  const cancelPendingCitySearch = useCallback(() => {
     if (searchTimerRef.current !== null) {
       window.clearTimeout(searchTimerRef.current);
       searchTimerRef.current = null;
@@ -98,15 +90,49 @@ export function TopAtlasBar({
       searchAbortRef.current.abort();
       searchAbortRef.current = null;
     }
-  }
+  }, []);
 
-  function resetCitySearch() {
+  const resetCitySearch = useCallback(() => {
     cancelPendingCitySearch();
     setCityQuery('');
     setCityResults([]);
     setIsSearchingCity(false);
     setCitySearchCompleted(false);
-  }
+  }, [cancelPendingCitySearch]);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingCitySearch();
+    };
+  }, [cancelPendingCitySearch]);
+
+  useEffect(() => {
+    if (!citySearchOpen) return;
+
+    const handleOutsidePointer = (event: MouseEvent | PointerEvent) => {
+      if (citySearchContainerRef.current && !citySearchContainerRef.current.contains(event.target as Node)) {
+        resetCitySearch();
+        setCitySearchOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        resetCitySearch();
+        setCitySearchOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointer, true);
+    document.addEventListener('mousedown', handleOutsidePointer, true);
+    document.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointer, true);
+      document.removeEventListener('mousedown', handleOutsidePointer, true);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [citySearchOpen, resetCitySearch]);
 
   function handleToggleCitySearch() {
     const nextOpen = !citySearchOpen;
@@ -196,10 +222,15 @@ export function TopAtlasBar({
           <div className="flex -space-x-2 rounded-full">
             {members.map((member) => {
               const avatarUrl = member.id === currentUserId ? currentUserAvatarUrl : member.avatarUrl;
+              const memberNickname = member.nickname?.trim() || null;
+              const primaryName = memberNickname || member.name;
+              const hoverTitle =
+                memberNickname && memberNickname !== member.name ? `${memberNickname} (${member.name})` : member.name;
               return (
                 <UserAvatar
                   key={member.id}
-                  name={member.name}
+                  name={primaryName}
+                  title={hoverTitle}
                   avatarUrl={avatarUrl}
                   size="sm"
                   className="ring-2 ring-[#09090B] transition group-hover:border-rose-400/60"
@@ -220,6 +251,21 @@ export function TopAtlasBar({
               </span>
               <Settings className="size-3.5 shrink-0 text-zinc-500 transition group-hover:rotate-45 group-hover:text-zinc-200" />
             </div>
+
+            {members.length > 0 && (
+              <p className="mt-0.5 max-w-[220px] truncate text-[11px] text-zinc-400 sm:max-w-[280px]">
+                {members.map((member, idx) => {
+                  const nick = member.nickname?.trim() || null;
+                  return (
+                    <span key={member.id}>
+                      {idx > 0 && <span className="text-zinc-600"> · </span>}
+                      <span className="text-zinc-300">{nick || member.name}</span>
+                      {nick && nick !== member.name && <span className="text-zinc-500"> ({member.name})</span>}
+                    </span>
+                  );
+                })}
+              </p>
+            )}
 
             <div className="mt-0.5 flex items-center gap-3 text-[11px] text-zinc-400">
               <span className="inline-flex items-center gap-1.5">
@@ -296,7 +342,7 @@ export function TopAtlasBar({
         </nav>
 
         {/* Navegação rápida por cidade / bairro (ideal para PCs sem GPS) */}
-        <div className="pointer-events-auto relative">
+        <div ref={citySearchContainerRef} className="pointer-events-auto relative">
           <button
             type="button"
             onClick={handleToggleCitySearch}
