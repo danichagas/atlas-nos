@@ -41,29 +41,30 @@ quando a data chegar e/ou quando vocês estiverem fisicamente no mesmo ponto.
 
 <!-- As imagens abaixo devem ficar em ./docs/screenshots/ (mapa-principal.png, tela-login.png, tela-cadastro.png). -->
 
+### Tela de cadastro
+
+![Tela de cadastro do AtlasNós](docs/tela-cadastro.png)
+
+Criação de conta individual com **Nome de usuário** e o apelido opcional **"Como seu amor te chama"**. Depois do
+cadastro, a pessoa funda um novo Atlas (gerando um código de convite de 6 caracteres) ou entra no Atlas do
+parceiro usando esse código.
+
+### Tela de login
+
+![Tela de login do AtlasNós](docs/tela-login.png)
+
+Acesso com e-mail e senha (JWT), com a apresentação editorial do produto e o astrolábio interativo que reage ao
+cursor.
+
+
 ### Mapa principal
 
-![Mapa principal do AtlasNós](./docs/screenshots/mapa-principal.png)
+![Mapa principal do AtlasNós](docs/mapa-principal.png)
 
 Mapa interativo em tela cheia com tema escuro, barra superior em _glassmorphism_ com a identidade do casal
 (avatares e apelidos dos dois parceiros), filtros de **Memórias** e **Cápsulas**, busca rápida **"Ir para
 cidade..."**, índice de lugares marcados, seletor de camadas cartográficas e o contador de **tempo juntos**
 (anos e dias). Os pins rosados são memórias abertas; os âmbar são cápsulas ainda seladas.
-
-### Tela de login
-
-![Tela de login do AtlasNós](./docs/screenshots/tela-login.png)
-
-Acesso com e-mail e senha (JWT), com a apresentação editorial do produto e o astrolábio interativo que reage ao
-cursor.
-
-### Tela de cadastro
-
-![Tela de cadastro do AtlasNós](./docs/screenshots/tela-cadastro.png)
-
-Criação de conta individual com **Nome de usuário** e o apelido opcional **"Como seu amor te chama"**. Depois do
-cadastro, a pessoa funda um novo Atlas (gerando um código de convite de 6 caracteres) ou entra no Atlas do
-parceiro usando esse código.
 
 ---
 
